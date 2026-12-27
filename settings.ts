@@ -60,7 +60,7 @@ export const settings = definePluginSettings({
     debounceMs: {
         type: OptionType.NUMBER,
         description: "Debounce delay before querying Discord's remote search API (ms)",
-        default: 220,
+        default: 150,
         min: 50,
         max: 1000,
     },

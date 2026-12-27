@@ -206,6 +206,8 @@ export default definePlugin({
     },
 
     start() {
+        // 220 was the old default and is persisted in existing installs
+        if (settings.store.debounceMs === 220) settings.store.debounceMs = 150;
         void initLocalIndex();
         mountGlobalSearchOverlay();
 

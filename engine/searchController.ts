@@ -68,6 +68,9 @@ let spotlightState: SpotlightState = {
 };
 const spotlightListeners = new Set<(state: SpotlightState) => void>();
 
+// Queries already sent to the API. Repeating one skips the debounce, as it is normally cached.
+const sentRemoteQueries = new Set<string>();
+
 function emitSpotlight(): void {
     for (const listener of spotlightListeners) {
         try {
@@ -607,8 +610,13 @@ export function useFastSearch(options: {
             return;
         }
 
-        const delay = Math.max(50, Math.min(1000, Number(settings.store.debounceMs) || 220));
+        const key = JSON.stringify([scope, guildId, channelId, sort, parsed.raw.trim()]);
+        const delay = sentRemoteQueries.has(key)
+            ? 0
+            : Math.max(50, Math.min(1000, Number(settings.store.debounceMs) || 150));
         const timer = setTimeout(() => {
+            if (sentRemoteQueries.size >= 100) sentRemoteQueries.clear();
+            sentRemoteQueries.add(key);
             void runRemoteSearch();
         }, delay);
 

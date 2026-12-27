@@ -351,7 +351,7 @@ async function fetchSingleEndpoint(
     guildIdHint?: string,
     scopeFilter?: RemoteScopeFilter,
 ): Promise<CachedRemoteResponse> {
-    const cacheKey = `${params.scope}|${url}|${JSON.stringify(query)}|${params.parsed.raw}`;
+    const cacheKey = `${params.scope}|${url}|${JSON.stringify(query)}|${params.parsed.raw.trim()}`;
     const cached = searchCache.get(cacheKey);
     if (cached) {
         return {
@@ -422,7 +422,7 @@ async function fetchDmTabs(
         track_exact_total_hits: false,
     };
 
-    const cacheKey = `dm_tabs|${params.scope}|${JSON.stringify(body)}|${params.parsed.raw}`;
+    const cacheKey = `dm_tabs|${params.scope}|${JSON.stringify(body)}|${params.parsed.raw.trim()}`;
     const cached = searchCache.get(cacheKey);
     if (cached) {
         return {
