@@ -11,7 +11,7 @@ import { Button } from "@components/Button";
 import ErrorBoundary from "@components/ErrorBoundary";
 import { Span } from "@components/Span";
 import definePlugin from "@utils/types";
-import { ComponentDispatch, React, showToast, useState } from "@webpack/common";
+import { ChannelStore, ComponentDispatch, React, showToast, useState } from "@webpack/common";
 
 import { mountGlobalSearchOverlay, unmountGlobalSearchOverlay } from "./components/GlobalSearchOverlay";
 import { HeaderSearchBarComponent } from "./components/HeaderSearchBar";
@@ -23,6 +23,7 @@ import {
     initLocalIndex,
     removeIndexedMessages,
 } from "./engine/localIndex";
+import { normalizeGuildId } from "./engine/queryParser";
 import { clearRecentSearches } from "./engine/recentSearches";
 import { invalidateSearchCache } from "./engine/remoteSearch";
 import { handleFocusSearchEvent, openSpotlight } from "./engine/searchController";
@@ -125,8 +126,12 @@ export default definePlugin({
             try {
                 const msg = ev?.message;
                 if (msg?.id) {
-                    indexRawMessages([msg]);
-                    invalidateSearchCache(msg.channel_id ?? ev?.channelId, msg.guild_id);
+                    const chId = msg.channel_id ?? ev?.channelId;
+                    const guildId = normalizeGuildId(
+                        msg.guild_id ?? ev?.guild_id ?? ev?.guildId ?? (chId ? ChannelStore?.getChannel?.(chId)?.guild_id : undefined),
+                    );
+                    indexRawMessages([msg], guildId);
+                    invalidateSearchCache(chId, guildId);
                 }
             } catch {
                 // Ignore flux indexing error
@@ -136,8 +141,12 @@ export default definePlugin({
             try {
                 const msg = ev?.message;
                 if (msg?.id) {
-                    indexRawMessages([msg]);
-                    invalidateSearchCache(msg.channel_id, msg.guild_id);
+                    const chId = msg.channel_id ?? ev?.channelId;
+                    const guildId = normalizeGuildId(
+                        msg.guild_id ?? ev?.guild_id ?? ev?.guildId ?? (chId ? ChannelStore?.getChannel?.(chId)?.guild_id : undefined),
+                    );
+                    indexRawMessages([msg], guildId);
+                    invalidateSearchCache(chId, guildId);
                 }
             } catch {
                 // Ignore flux indexing error
@@ -147,7 +156,7 @@ export default definePlugin({
             try {
                 if (ev?.id) {
                     removeIndexedMessages([String(ev.id)]);
-                    invalidateSearchCache(ev?.channelId, ev?.guildId);
+                    invalidateSearchCache(ev?.channelId, normalizeGuildId(ev?.guildId ?? ev?.guild_id));
                 }
             } catch {
                 // Ignore flux delete error
@@ -157,7 +166,7 @@ export default definePlugin({
             try {
                 if (Array.isArray(ev?.ids) && ev.ids.length > 0) {
                     removeIndexedMessages(ev.ids.map(String));
-                    invalidateSearchCache(ev?.channelId, ev?.guildId);
+                    invalidateSearchCache(ev?.channelId, normalizeGuildId(ev?.guildId ?? ev?.guild_id));
                 }
             } catch {
                 // Ignore flux bulk delete error
@@ -166,7 +175,11 @@ export default definePlugin({
         LOAD_MESSAGES_SUCCESS(ev: any) {
             try {
                 if (Array.isArray(ev?.messages) && ev.messages.length > 0) {
-                    indexRawMessages(ev.messages);
+                    const chId = ev?.channelId ?? ev.messages[0]?.channel_id;
+                    const guildId = normalizeGuildId(
+                        ev?.guildId ?? ev?.guild_id ?? (chId ? ChannelStore?.getChannel?.(chId)?.guild_id : undefined),
+                    );
+                    indexRawMessages(ev.messages, guildId);
                 }
             } catch {
                 // Ignore batch load indexing error
@@ -174,7 +187,7 @@ export default definePlugin({
         },
         SEARCH_MESSAGES_SUCCESS(ev: any) {
             try {
-                const guildId = ev?.guildId ? String(ev.guildId) : undefined;
+                const guildId = normalizeGuildId(ev?.guildId ?? ev?.guild_id);
                 if (Array.isArray(ev?.data)) {
                     for (const tab of ev.data) {
                         if (Array.isArray(tab?.messages)) {
@@ -274,8 +287,8 @@ export default definePlugin({
                 openSpotlight({
                     scope,
                     initialQuery: query,
-                    guildId: ctx.guild?.id,
-                    channelId: ctx.channel.id,
+                    guildId: normalizeGuildId(ctx.guild?.id),
+                    channelId: ctx.channel?.id,
                 });
             },
         },

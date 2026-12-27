@@ -21,6 +21,7 @@ import {
     HAS_MASK,
     hasAnyQueryCriteria,
     matchesParsedQuery,
+    normalizeGuildId,
     normalizeText,
     tokenize,
 } from "./queryParser";
@@ -241,10 +242,10 @@ export function normalizeRawMessageForIndex(raw: any, guildIdHint?: string): Ind
 
     const id = String(raw.id);
     const channelId = String(raw.channel_id);
-    let guildId = raw.guild_id ? String(raw.guild_id) : guildIdHint;
+    let guildId = normalizeGuildId(raw.guild_id) ?? normalizeGuildId(guildIdHint);
     if (!guildId) {
         try {
-            guildId = ChannelStore?.getChannel?.(channelId)?.guild_id || undefined;
+            guildId = normalizeGuildId(ChannelStore?.getChannel?.(channelId)?.guild_id);
         } catch {
             // Ignore when outside Discord runtime
         }
@@ -412,6 +413,15 @@ export async function initLocalIndex(): Promise<void> {
                     const rows = Array.isArray(req.result) ? req.result as IndexedMessage[] : [];
                     for (const row of rows) {
                         if (row?.id && !docs.has(row.id)) {
+                            let normGuild = normalizeGuildId(row.guildId);
+                            if (!normGuild) {
+                                try {
+                                    normGuild = normalizeGuildId(ChannelStore?.getChannel?.(row.channelId)?.guild_id);
+                                } catch {
+                                    // Ignore when outside Discord runtime
+                                }
+                            }
+                            row.guildId = normGuild;
                             addToMemoryIndices(row);
                         }
                     }
@@ -492,6 +502,27 @@ function intersectSets(a: Set<string>, b: Set<string>): Set<string> {
     return out;
 }
 
+function resolveDocGuildId(doc: IndexedMessage): string | undefined {
+    const direct = normalizeGuildId(doc.guildId);
+    if (direct) return direct;
+    try {
+        return normalizeGuildId(ChannelStore?.getChannel?.(doc.channelId)?.guild_id);
+    } catch {
+        return undefined;
+    }
+}
+
+function isDocDm(doc: IndexedMessage): boolean {
+    if (resolveDocGuildId(doc)) return false;
+    try {
+        const ch = ChannelStore?.getChannel?.(doc.channelId);
+        if (!ch) return true;
+        return Boolean(ch.isDM?.() || ch.isGroupDM?.() || ch.type === 1 || ch.type === 3);
+    } catch {
+        return true;
+    }
+}
+
 function toMessageResult(doc: IndexedMessage, score: number): MessageResult {
     const label = getChannelLabel(doc.channelId);
     let { authorDisplay, authorUsername } = doc;
@@ -508,7 +539,7 @@ function toMessageResult(doc: IndexedMessage, score: number): MessageResult {
     return {
         id: doc.id,
         channelId: doc.channelId,
-        guildId: doc.guildId ?? label.guildId,
+        guildId: resolveDocGuildId(doc) ?? normalizeGuildId(label.guildId),
         channelName: label.name,
         guildName: label.guildName,
         isDm: label.isDm,
@@ -546,11 +577,47 @@ export function searchLocalIndex(
     }
 
     const limit = options.limit ?? 60;
+    const hasChannelFilter = parsed.channelQueries.length > 0;
+    let effectiveGuildId = normalizeGuildId(options.guildId);
+    if (options.channelId) {
+        try {
+            const ch = ChannelStore?.getChannel?.(options.channelId);
+            if (ch?.isDM?.() || ch?.isGroupDM?.() || ch?.isPrivate?.() || ch?.type === 1 || ch?.type === 3) {
+                effectiveGuildId = undefined;
+            } else if (!effectiveGuildId) {
+                effectiveGuildId = normalizeGuildId(ch?.guild_id);
+            }
+        } catch {
+            // Ignore when outside Discord runtime
+        }
+    }
+
+    // Fail closed when required scope identifiers or explicit in: filters are unresolved
+    if (hasChannelFilter && (!options.resolvedChannelIds || options.resolvedChannelIds.size === 0)) {
+        return { results: [], totalMatched: 0, elapsedMs: performance.now() - startMs };
+    }
+    if (!hasChannelFilter && options.scope === "current_channel" && !options.channelId) {
+        return { results: [], totalMatched: 0, elapsedMs: performance.now() - startMs };
+    }
+    if (options.scope === "current_guild" && !effectiveGuildId) {
+        return { results: [], totalMatched: 0, elapsedMs: performance.now() - startMs };
+    }
 
     // Step 1: Narrow candidate set via inverted index & channel index
     let candidateIds: Set<string> | null = null;
 
-    if (options.scope === "current_channel" && options.channelId) {
+    if (hasChannelFilter && options.resolvedChannelIds) {
+        const union = new Set<string>();
+        for (const chId of options.resolvedChannelIds) {
+            const chSet = channelIndex.get(chId);
+            if (!chSet) continue;
+            for (const id of chSet) union.add(id);
+        }
+        if (union.size === 0) {
+            return { results: [], totalMatched: 0, elapsedMs: performance.now() - startMs };
+        }
+        candidateIds = union;
+    } else if (options.scope === "current_channel" && options.channelId) {
         const chSet = channelIndex.get(options.channelId);
         if (!chSet || chSet.size === 0) {
             return { results: [], totalMatched: 0, elapsedMs: performance.now() - startMs };
@@ -593,14 +660,16 @@ export function searchLocalIndex(
     const matched: Array<{ doc: IndexedMessage; score: number; }> = [];
 
     for (const doc of iterableDocs) {
-        if (options.scope === "current_channel" && options.channelId && doc.channelId !== options.channelId) {
-            continue;
+        if (hasChannelFilter) {
+            if (!options.resolvedChannelIds?.has(doc.channelId)) continue;
+        } else if (options.scope === "current_channel") {
+            if (!options.channelId || doc.channelId !== options.channelId) continue;
         }
-        if (options.scope === "current_guild" && options.guildId && doc.guildId !== options.guildId) {
-            continue;
+        if (options.scope === "current_guild") {
+            if (!effectiveGuildId || resolveDocGuildId(doc) !== effectiveGuildId) continue;
         }
-        if (options.scope === "all_dms" && doc.guildId) {
-            continue;
+        if (options.scope === "all_dms") {
+            if (!isDocDm(doc)) continue;
         }
 
         const evalRes = matchesParsedQuery(doc.contentNorm, doc.extraNorm, parsed, {
@@ -666,6 +735,12 @@ export async function indexChannelHistory(
 
     let beforeId = "";
     let totalAdded = 0;
+    let guildIdHint: string | undefined;
+    try {
+        guildIdHint = normalizeGuildId(ChannelStore?.getChannel?.(channelId)?.guild_id);
+    } catch {
+        guildIdHint = undefined;
+    }
 
     for (let page = 0; page < maxPages; page++) {
         if (signal?.aborted) break;
@@ -694,7 +769,7 @@ export async function indexChannelHistory(
         const rows: any[] = Array.isArray(res?.body) ? res.body : [];
         if (rows.length === 0) break;
 
-        totalAdded += indexRawMessages(rows);
+        totalAdded += indexRawMessages(rows, guildIdHint);
         onProgress?.(totalAdded);
 
         const oldest = rows[rows.length - 1];

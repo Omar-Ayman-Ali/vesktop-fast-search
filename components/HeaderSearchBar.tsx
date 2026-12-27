@@ -7,11 +7,14 @@
 import {
     React,
     ReactDOM,
+    SelectedChannelStore,
+    SelectedGuildStore,
     useCallback,
     useEffect,
     useLayoutEffect,
     useRef,
     useState,
+    useStateFromStores,
 } from "@webpack/common";
 import type { ComponentType } from "react";
 
@@ -41,12 +44,47 @@ interface DropdownRect {
     maxHeight: number;
 }
 
-const SCOPE_SHORT: Record<SearchScope, string> = {
-    current_channel: "Chat",
-    current_guild: "Server",
-    all_dms: "DMs",
-    everything: "All",
-};
+function getScopeToken(scope: SearchScope, channelLabel: ReturnType<typeof getChannelLabel> | null): {
+    key: string;
+    value: string;
+    title: string;
+} {
+    if (scope === "current_channel" && channelLabel) {
+        const target = channelLabel.isDm ? `@${channelLabel.name}` : `#${channelLabel.name}`;
+        return {
+            key: "in:",
+            value: target,
+            title: `Searching only ${target}. Click or press Tab to change scope.`,
+        };
+    }
+    if (scope === "current_channel") {
+        return {
+            key: "in:",
+            value: "chat",
+            title: "Searching only this chat. Click or press Tab to change scope.",
+        };
+    }
+    if (scope === "current_guild") {
+        const name = channelLabel?.guildName || "server";
+        return {
+            key: "in:",
+            value: name,
+            title: `Searching ${name}. Click or press Tab to change scope.`,
+        };
+    }
+    if (scope === "all_dms") {
+        return {
+            key: "in:",
+            value: "DMs",
+            title: "Searching all direct messages. Click or press Tab to change scope.",
+        };
+    }
+    return {
+        key: "",
+        value: "All",
+        title: "Searching all chats and servers. Click or press Tab to change scope.",
+    };
+}
 
 export function HeaderSearchBarComponent({
     guildId,
@@ -54,7 +92,12 @@ export function HeaderSearchBarComponent({
     className,
     NativeSearch,
 }: HeaderSearchBarProps) {
-    const { replaceHeaderSearchBar } = settings.use(["replaceHeaderSearchBar"]);
+    const { replaceHeaderSearchBar } = settings.use(["replaceHeaderSearchBar", "defaultScope"]);
+    // Subscribe so scope/placeholder update immediately if Discord swaps channels without changing props
+    useStateFromStores(
+        [SelectedChannelStore, SelectedGuildStore],
+        () => `${SelectedChannelStore?.getChannelId?.() ?? ""}:${SelectedGuildStore?.getGuildId?.() ?? ""}`,
+    );
     const [useNativeFallback, setUseNativeFallback] = useState(false);
     const [isOpen, setIsOpen] = useState(false);
     const [dropdownRect, setDropdownRect] = useState<DropdownRect | null>(null);
@@ -67,6 +110,7 @@ export function HeaderSearchBarComponent({
     const controller = useFastSearch({
         guildId,
         channelId,
+        allowSelectedFallback: true,
         initialScope,
         isOpen,
         onClose: () => {
@@ -74,14 +118,16 @@ export function HeaderSearchBarComponent({
             inputRef.current?.blur();
         },
     });
+    const effectiveGuildId = controller.effectiveGuildId;
+    const effectiveChannelId = controller.effectiveChannelId;
 
     const updateDropdownRect = useCallback(() => {
         const el = barRef.current;
         if (!el) return;
         const rect = el.getBoundingClientRect();
-        const width = Math.min(640, Math.max(320, window.innerWidth - 24));
+        const width = Math.min(480, Math.max(320, window.innerWidth - 24));
         const left = Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12));
-        const top = Math.min(rect.bottom + 6, window.innerHeight - 200);
+        const top = Math.min(rect.bottom + 8, window.innerHeight - 200);
         const maxHeight = Math.max(240, window.innerHeight - top - 16);
         setDropdownRect({ top, left, width, maxHeight });
     }, []);
@@ -161,17 +207,9 @@ export function HeaderSearchBarComponent({
         return null;
     }
 
-    const channelLabel = channelId ? getChannelLabel(channelId) : null;
-    let placeholder = "Search messages & chats...";
-    if (controller.scope === "current_channel" && channelLabel) {
-        placeholder = channelLabel.isDm ? `Search ${channelLabel.name}` : `Search #${channelLabel.name}`;
-    } else if (controller.scope === "current_guild" && channelLabel?.guildName) {
-        placeholder = `Search ${channelLabel.guildName}`;
-    } else if (controller.scope === "all_dms") {
-        placeholder = "Search all DMs";
-    } else if (controller.scope === "everything") {
-        placeholder = "Search everything...";
-    }
+    const channelLabel = effectiveChannelId ? getChannelLabel(effectiveChannelId) : null;
+    const scopeToken = getScopeToken(controller.scope, channelLabel);
+    const placeholder = controller.scope === "everything" ? "Search all chats" : "Search";
 
     const handleExpandToSpotlight = () => {
         const currentQuery = controller.query;
@@ -180,28 +218,28 @@ export function HeaderSearchBarComponent({
         openSpotlight({
             scope: currentScope,
             initialQuery: currentQuery,
-            guildId,
-            channelId,
+            guildId: effectiveGuildId,
+            channelId: effectiveChannelId,
         });
     };
 
     return (
         <div
             ref={barRef}
-            className={`vc-fs-header-wrap ${isOpen ? "is-open" : ""} ${className ?? ""}`}
+            className={`vc-fs-header-wrap ${isOpen ? "is-open" : ""} ${controller.query ? "has-query" : ""} ${className ?? ""}`}
         >
-            <div className="vc-fs-input-box" onClick={() => {
-                setIsOpen(true);
-                inputRef.current?.focus();
-            }}>
-                <span className="vc-fs-input-icon">
-                    {controller.remoteState.loading ? <span className="vc-fs-spinner vc-fs-spinner-sm" /> : <SearchIcon size={14} />}
-                </span>
-
+            <div
+                className="vc-fs-input-box"
+                onClick={() => {
+                    setIsOpen(true);
+                    inputRef.current?.focus();
+                }}
+            >
                 <button
                     type="button"
-                    className="vc-fs-scope-pill"
-                    title="Click or press Tab to switch search scope"
+                    className={`vc-fs-scope-token ${controller.scope === "current_channel" ? "is-scoped" : ""}`}
+                    title={scopeToken.title}
+                    aria-label={scopeToken.title}
                     onClick={ev => {
                         ev.stopPropagation();
                         controller.cycleScope(false);
@@ -209,7 +247,8 @@ export function HeaderSearchBarComponent({
                         inputRef.current?.focus();
                     }}
                 >
-                    {SCOPE_SHORT[controller.scope]}
+                    {scopeToken.key && <span className="vc-fs-token-key">{scopeToken.key}</span>}
+                    <span className="vc-fs-token-val">{scopeToken.value}</span>
                 </button>
 
                 <input
@@ -246,35 +285,45 @@ export function HeaderSearchBarComponent({
                     }}
                 />
 
-                {controller.query && (
+                <div className="vc-fs-input-actions">
                     <button
                         type="button"
-                        className="vc-fs-clear-btn"
-                        title="Clear search"
-                        aria-label="Clear search"
+                        className="vc-fs-expand-btn"
+                        title="Open FastSearch overlay (Ctrl+Shift+F)"
+                        aria-label="Open FastSearch overlay"
                         onClick={ev => {
                             ev.stopPropagation();
-                            controller.setQuery("");
-                            controller.setCursorPos(0);
-                            inputRef.current?.focus();
+                            handleExpandToSpotlight();
                         }}
                     >
-                        <CloseIcon size={12} />
+                        <ExpandIcon size={12} />
                     </button>
-                )}
 
-                <button
-                    type="button"
-                    className="vc-fs-expand-btn"
-                    title="Open FastSearch Spotlight (Ctrl+Shift+F)"
-                    aria-label="Open FastSearch Spotlight"
-                    onClick={ev => {
-                        ev.stopPropagation();
-                        handleExpandToSpotlight();
-                    }}
-                >
-                    <ExpandIcon size={12} />
-                </button>
+                    {controller.remoteState.loading ? (
+                        <span className="vc-fs-input-icon" aria-label="Searching">
+                            <span className="vc-fs-spinner vc-fs-spinner-sm" />
+                        </span>
+                    ) : controller.query ? (
+                        <button
+                            type="button"
+                            className="vc-fs-clear-btn"
+                            title="Clear search"
+                            aria-label="Clear search"
+                            onClick={ev => {
+                                ev.stopPropagation();
+                                controller.setQuery("");
+                                controller.setCursorPos(0);
+                                inputRef.current?.focus();
+                            }}
+                        >
+                            <CloseIcon size={14} />
+                        </button>
+                    ) : (
+                        <span className="vc-fs-input-icon" aria-hidden="true">
+                            <SearchIcon size={15} />
+                        </span>
+                    )}
+                </div>
             </div>
 
             {isOpen && dropdownRect && typeof document !== "undefined" && ReactDOM?.createPortal?.(
@@ -290,8 +339,8 @@ export function HeaderSearchBarComponent({
                 >
                     <SearchResultsPanel
                         controller={controller}
-                        guildId={guildId}
-                        channelId={channelId}
+                        guildId={effectiveGuildId}
+                        channelId={effectiveChannelId}
                         mode="dropdown"
                         onRefocusInput={() => inputRef.current?.focus()}
                         onSwitchToSpotlight={handleExpandToSpotlight}

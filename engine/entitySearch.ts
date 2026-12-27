@@ -20,7 +20,7 @@ import {
 
 import type { ActiveTokenInfo, AutocompleteSuggestion, EntityResult, SearchScope } from "../types";
 import { getChannelIcon, getChannelLabel, getGuildIcon, getUserAvatar } from "../utils/navigation";
-import { normalizeText } from "./queryParser";
+import { normalizeGuildId, normalizeText } from "./queryParser";
 
 const FILTER_COMPLETIONS: Array<{ key: string; description: string; insert: string; }> = [
     { key: "from:", description: "Messages by a user (e.g. from:me)", insert: "from:" },
@@ -96,7 +96,11 @@ export function fuzzyScore(queryNorm: string, targetNorm: string): number {
     return 0;
 }
 
-function getKnownUserPool(guildId?: string, channelId?: string): Array<{
+function getKnownUserPool(
+    guildId?: string,
+    channelId?: string,
+    options?: { guildMembersOnly?: boolean; dmUsersOnly?: boolean; },
+): Array<{
     id: string;
     username: string;
     display: string;
@@ -105,6 +109,7 @@ function getKnownUserPool(guildId?: string, channelId?: string): Array<{
     isFriend: boolean;
     avatarUrl?: string;
 }> {
+    const normalizedGuildId = normalizeGuildId(guildId);
     const map = new Map<string, {
         id: string;
         username: string;
@@ -143,10 +148,33 @@ function getKnownUserPool(guildId?: string, channelId?: string): Array<{
         const self = UserStore?.getCurrentUser?.();
         if (self?.id) addUser(self.id);
 
-        if (guildId) {
-            const memberIds = GuildMemberStore?.getMemberIds?.(guildId) ?? [];
+        if (options?.guildMembersOnly) {
+            if (normalizedGuildId) {
+                const memberIds = GuildMemberStore?.getMemberIds?.(normalizedGuildId) ?? [];
+                for (const uid of memberIds) {
+                    addUser(uid, GuildMemberStore?.getNick?.(normalizedGuildId, uid) ?? undefined);
+                }
+            }
+            return Array.from(map.values());
+        }
+
+        if (options?.dmUsersOnly) {
+            const friendIds = RelationshipStore?.getFriendIDs?.() ?? [];
+            for (const fid of friendIds) addUser(fid);
+            for (const ch of ChannelStore?.getSortedPrivateChannels?.() ?? []) {
+                const recId = ch?.getRecipientId?.();
+                if (recId) addUser(recId);
+                for (const r of ch?.rawRecipients ?? []) {
+                    if (r?.id) addUser(r.id);
+                }
+            }
+            return Array.from(map.values());
+        }
+
+        if (normalizedGuildId) {
+            const memberIds = GuildMemberStore?.getMemberIds?.(normalizedGuildId) ?? [];
             for (const uid of memberIds) {
-                addUser(uid, GuildMemberStore?.getNick?.(guildId, uid) ?? undefined);
+                addUser(uid, GuildMemberStore?.getNick?.(normalizedGuildId, uid) ?? undefined);
             }
         }
 
@@ -208,59 +236,105 @@ export function resolveAuthorQueryToIds(query: string, guildId?: string, channel
     return scored.slice(0, 12).map(s => s.id);
 }
 
-export function resolveChannelQueryToIds(query: string, guildId?: string): string[] {
+export function resolveChannelQueryToIds(
+    query: string,
+    guildId?: string,
+    options?: {
+        restrictToGuild?: boolean;
+        preferGuild?: boolean;
+        onlyDms?: boolean;
+    },
+): string[] {
     const trimmed = query.trim();
     if (!trimmed) return [];
 
+    const normalizedGuildId = normalizeGuildId(guildId);
+    const restrictToGuild = Boolean(options?.restrictToGuild);
+    const preferGuild = Boolean(options?.preferGuild);
+    const onlyDms = Boolean(options?.onlyDms);
+
+    const validateDirectId = (id: string): string[] => {
+        try {
+            const ch = ChannelStore?.getChannel?.(id);
+            if (ch) {
+                const chGuildId = normalizeGuildId(ch.guild_id);
+                if (onlyDms && chGuildId) return [];
+                if (restrictToGuild && normalizedGuildId && chGuildId !== normalizedGuildId) return [];
+            }
+        } catch {
+            // Keep direct snowflake when store is unavailable
+        }
+        return [id];
+    };
+
     const chanMention = trimmed.match(/^<#(\d{17,20})>$/);
-    if (chanMention) return [chanMention[1]];
-    if (/^\d{17,20}$/.test(trimmed)) return [trimmed];
+    if (chanMention) return validateDirectId(chanMention[1]);
+    if (/^\d{17,20}$/.test(trimmed)) return validateDirectId(trimmed);
 
     const norm = normalizeText(trimmed.replace(/^#/, ""));
-    const scored: Array<{ id: string; score: number; }> = [];
+    const currentGuildScored: Array<{ id: string; score: number; }> = [];
+    const otherScored: Array<{ id: string; score: number; }> = [];
 
     try {
-        const checkAndScore = (id: string, name: string, bonus: number) => {
+        const pushScored = (id: string, name: string, bonus: number, isCurrentGuild: boolean) => {
             const s = fuzzyScore(norm, normalizeText(name));
-            if (s >= 45) scored.push({ id, score: s + bonus });
+            if (s < 45) return;
+            if (isCurrentGuild) currentGuildScored.push({ id, score: s + bonus });
+            else otherScored.push({ id, score: s + bonus });
         };
 
-        // Private DMs
-        for (const dm of ChannelStore?.getSortedPrivateChannels?.() ?? []) {
-            if (!dm?.id) continue;
-            const info = getChannelLabel(dm.id);
-            checkAndScore(dm.id, info.name, 8);
+        // Private DMs (skip when strictly restricted to current guild)
+        if (!restrictToGuild) {
+            for (const dm of ChannelStore?.getSortedPrivateChannels?.() ?? []) {
+                if (!dm?.id) continue;
+                const info = getChannelLabel(dm.id);
+                pushScored(dm.id, info.name, 8, false);
+            }
         }
 
-        const guildIds = guildId
-            ? [guildId]
-            : SortedGuildStore?.getFlattenedGuildIds?.() ?? [];
+        if (!onlyDms) {
+            const guildIds = restrictToGuild
+                ? (normalizedGuildId ? [normalizedGuildId] : [])
+                : (preferGuild && normalizedGuildId)
+                    ? [normalizedGuildId, ...(SortedGuildStore?.getFlattenedGuildIds?.() ?? []).filter(g => g !== normalizedGuildId)]
+                    : (SortedGuildStore?.getFlattenedGuildIds?.() ?? []);
 
-        for (const gid of guildIds) {
-            const bonus = gid === guildId ? 15 : 0;
-            const gChannels = GuildChannelStore?.getChannels?.(gid);
-            const entries = [...(gChannels?.SELECTABLE ?? []), ...(gChannels?.VOCAL ?? [])];
-            for (const entry of entries) {
-                const ch = (entry as any)?.channel ?? entry;
-                if (!ch?.id) continue;
-                try {
-                    if (!PermissionStore?.can?.(PermissionsBits.VIEW_CHANNEL, ch)) continue;
-                } catch {
-                    continue;
+            for (const gid of guildIds) {
+                const isCurrentGuild = Boolean(normalizedGuildId && gid === normalizedGuildId);
+                const bonus = isCurrentGuild ? 15 : 0;
+                const gChannels = GuildChannelStore?.getChannels?.(gid);
+                const entries = [...(gChannels?.SELECTABLE ?? []), ...(gChannels?.VOCAL ?? [])];
+                for (const entry of entries) {
+                    const ch = (entry as any)?.channel ?? entry;
+                    if (!ch?.id) continue;
+                    try {
+                        if (!PermissionStore?.can?.(PermissionsBits.VIEW_CHANNEL, ch)) continue;
+                    } catch {
+                        continue;
+                    }
+                    pushScored(ch.id, ch.name || ch.id, bonus, isCurrentGuild);
                 }
-                checkAndScore(ch.id, ch.name || ch.id, bonus);
-            }
-            for (const th of ChannelStore?.getAllThreadsForGuild?.(gid) ?? []) {
-                if (!th?.id) continue;
-                checkAndScore(th.id, th.name || th.id, bonus - 3);
+                for (const th of ChannelStore?.getAllThreadsForGuild?.(gid) ?? []) {
+                    if (!th?.id) continue;
+                    try {
+                        if (!PermissionStore?.can?.(PermissionsBits.VIEW_CHANNEL, th)) continue;
+                    } catch {
+                        continue;
+                    }
+                    pushScored(th.id, th.name || th.id, bonus - 3, isCurrentGuild);
+                }
             }
         }
     } catch {
         // Ignore store access errors
     }
 
-    scored.sort((a, b) => b.score - a.score);
-    return Array.from(new Set(scored.map(s => s.id))).slice(0, 16);
+    const picked = (preferGuild && currentGuildScored.length > 0)
+        ? currentGuildScored
+        : [...currentGuildScored, ...otherScored];
+
+    picked.sort((a, b) => b.score - a.score);
+    return Array.from(new Set(picked.map(s => s.id))).slice(0, 16);
 }
 
 export function searchEntities(
@@ -278,9 +352,16 @@ export function searchEntities(
     elapsedMs: number;
 } {
     const startMs = performance.now();
+
+    // Never mix other chats, rooms, users, or servers when scoped to the current channel
+    if (context.scope === "current_channel") {
+        return { channels: [], people: [], servers: [], elapsedMs: 0 };
+    }
+
     const limit = context.limitPerKind ?? 8;
     const rawClean = query.trim().replace(/^[#@]/, "");
     const queryNorm = normalizeText(rawClean);
+    const normalizedGuildId = normalizeGuildId(context.guildId);
 
     if (!queryNorm) {
         return { channels: [], people: [], servers: [], elapsedMs: 0 };
@@ -289,50 +370,50 @@ export function searchEntities(
     const channels: EntityResult[] = [];
     const seenChannelIds = new Set<string>();
 
-    // Private DM & Group DM channels
-    try {
-        const sortedDmIds = PrivateChannelSortStore?.getPrivateChannelIds?.() ?? [];
-        const dmRank = new Map<string, number>();
-        sortedDmIds.forEach((id, idx) => dmRank.set(id, Math.max(0, 20 - idx)));
+    // Private DM & Group DM channels (only in all_dms or everything)
+    if (context.scope === "all_dms" || context.scope === "everything") {
+        try {
+            const sortedDmIds = PrivateChannelSortStore?.getPrivateChannelIds?.() ?? [];
+            const dmRank = new Map<string, number>();
+            sortedDmIds.forEach((id, idx) => dmRank.set(id, Math.max(0, 20 - idx)));
 
-        for (const ch of ChannelStore?.getSortedPrivateChannels?.() ?? []) {
-            if (!ch?.id || seenChannelIds.has(ch.id)) continue;
-            const label = getChannelLabel(ch.id);
-            const s = fuzzyScore(queryNorm, normalizeText(label.name));
-            if (s <= 0) continue;
+            for (const ch of ChannelStore?.getSortedPrivateChannels?.() ?? []) {
+                if (!ch?.id || seenChannelIds.has(ch.id)) continue;
+                const label = getChannelLabel(ch.id);
+                const s = fuzzyScore(queryNorm, normalizeText(label.name));
+                if (s <= 0) continue;
 
-            seenChannelIds.add(ch.id);
-            const unread = Boolean(ReadStateStore?.hasUnread?.(ch.id));
-            const boost = (dmRank.get(ch.id) ?? 0) + (unread ? 10 : 0) + (ch.id === context.channelId ? 6 : 0);
+                seenChannelIds.add(ch.id);
+                const unread = Boolean(ReadStateStore?.hasUnread?.(ch.id));
+                const boost = (dmRank.get(ch.id) ?? 0) + (unread ? 10 : 0) + (ch.id === context.channelId ? 6 : 0);
 
-            channels.push({
-                kind: label.isGroupDm ? "group_dm" : "dm",
-                id: ch.id,
-                channelId: ch.id,
-                title: label.name,
-                subtitle: label.isGroupDm ? "Group DM" : "Direct Message",
-                avatarUrl: getChannelIcon(ch.id),
-                score: s + boost,
-                unread,
-            });
+                channels.push({
+                    kind: label.isGroupDm ? "group_dm" : "dm",
+                    id: ch.id,
+                    channelId: ch.id,
+                    title: label.name,
+                    subtitle: label.isGroupDm ? "Group DM" : "Direct Message",
+                    avatarUrl: getChannelIcon(ch.id),
+                    score: s + boost,
+                    unread,
+                });
+            }
+        } catch {
+            // Ignore DM scan error
         }
-    } catch {
-        // Ignore DM scan error
     }
 
-    // Guild channels & threads (when not restricted purely to all_dms)
-    if (context.scope !== "all_dms") {
+    // Guild channels & threads (strictly current guild for current_guild; all guilds for everything)
+    if (context.scope === "current_guild" || context.scope === "everything") {
         try {
-            const guildIds = context.scope === "current_guild" && context.guildId
-                ? [context.guildId]
-                : context.scope === "current_channel" && context.guildId
-                    ? [context.guildId]
-                    : SortedGuildStore?.getFlattenedGuildIds?.() ?? GuildStore?.getGuildsArray?.()?.map(g => g.id) ?? [];
+            const guildIds = context.scope === "current_guild"
+                ? (normalizedGuildId ? [normalizedGuildId] : [])
+                : (SortedGuildStore?.getFlattenedGuildIds?.() ?? GuildStore?.getGuildsArray?.()?.map(g => g.id) ?? []);
 
             for (const gid of guildIds) {
                 const guildName = GuildStore?.getGuild?.(gid)?.name ?? "Server";
                 const gChannels = GuildChannelStore?.getChannels?.(gid);
-                const isCurrentGuild = gid === context.guildId;
+                const isCurrentGuild = Boolean(normalizedGuildId && gid === normalizedGuildId);
                 const guildBoost = isCurrentGuild ? 25 : 0;
 
                 const entries = [...(gChannels?.SELECTABLE ?? []), ...(gChannels?.VOCAL ?? [])];
@@ -395,9 +476,14 @@ export function searchEntities(
 
     channels.sort((a, b) => b.score - a.score);
 
-    // People
+    // People (scoped to guild members, DM/friend contacts, or everyone)
     const people: EntityResult[] = [];
-    const userPool = getKnownUserPool(context.guildId, context.channelId);
+    const userPool = context.scope === "current_guild"
+        ? getKnownUserPool(normalizedGuildId, context.channelId, { guildMembersOnly: true })
+        : context.scope === "all_dms"
+            ? getKnownUserPool(undefined, context.channelId, { dmUsersOnly: true })
+            : getKnownUserPool(normalizedGuildId, context.channelId);
+
     for (const u of userPool) {
         const s = Math.max(
             fuzzyScore(queryNorm, normalizeText(u.display)),
@@ -420,28 +506,30 @@ export function searchEntities(
     }
     people.sort((a, b) => b.score - a.score);
 
-    // Servers
+    // Servers (only when searching everything)
     const servers: EntityResult[] = [];
-    try {
-        const guilds = GuildStore?.getGuildsArray?.() ?? [];
-        for (const g of guilds) {
-            if (!g?.id) continue;
-            const s = fuzzyScore(queryNorm, normalizeText(g.name || ""));
-            if (s <= 0) continue;
-            servers.push({
-                kind: "guild",
-                id: g.id,
-                guildId: g.id,
-                title: g.name,
-                subtitle: "Server",
-                iconUrl: getGuildIcon(g.id, g.icon ?? undefined),
-                score: s + (g.id === context.guildId ? 15 : 0),
-            });
+    if (context.scope === "everything") {
+        try {
+            const guilds = GuildStore?.getGuildsArray?.() ?? [];
+            for (const g of guilds) {
+                if (!g?.id) continue;
+                const s = fuzzyScore(queryNorm, normalizeText(g.name || ""));
+                if (s <= 0) continue;
+                servers.push({
+                    kind: "guild",
+                    id: g.id,
+                    guildId: g.id,
+                    title: g.name,
+                    subtitle: "Server",
+                    iconUrl: getGuildIcon(g.id, g.icon ?? undefined),
+                    score: s + (g.id === normalizedGuildId ? 15 : 0),
+                });
+            }
+        } catch {
+            // Ignore guild scan error
         }
-    } catch {
-        // Ignore guild scan error
+        servers.sort((a, b) => b.score - a.score);
     }
-    servers.sort((a, b) => b.score - a.score);
 
     return {
         channels: channels.slice(0, limit),
@@ -453,7 +541,7 @@ export function searchEntities(
 
 export function getAutocompleteSuggestions(
     tokenInfo: ActiveTokenInfo | null,
-    context: { guildId?: string; channelId?: string; },
+    context: { guildId?: string; channelId?: string; scope?: SearchScope; },
 ): AutocompleteSuggestion[] {
     if (!tokenInfo) return [];
 
@@ -474,7 +562,11 @@ export function getAutocompleteSuggestions(
     const prefixNorm = normalizeText(tokenInfo.prefixText);
 
     if (key === "from" || key === "mentions" || key === "mention") {
-        const pool = getKnownUserPool(context.guildId, context.channelId);
+        const pool = context.scope === "current_guild"
+            ? getKnownUserPool(context.guildId, context.channelId, { guildMembersOnly: true })
+            : context.scope === "all_dms"
+                ? getKnownUserPool(undefined, context.channelId, { dmUsersOnly: true })
+                : getKnownUserPool(context.guildId, context.channelId);
         const me = UserStore?.getCurrentUser?.();
         const suggestions: AutocompleteSuggestion[] = [];
 
@@ -517,9 +609,12 @@ export function getAutocompleteSuggestions(
 
     if (key === "in") {
         const items: Array<{ id: string; label: string; sub: string; insert: string; score: number; }> = [];
+        const normalizedGuildId = normalizeGuildId(context.guildId);
+        const includeGuildChannels = context.scope !== "all_dms" && Boolean(normalizedGuildId);
+        const includeDms = context.scope !== "current_guild";
         try {
-            if (context.guildId) {
-                const gChannels = GuildChannelStore?.getChannels?.(context.guildId);
+            if (includeGuildChannels && normalizedGuildId) {
+                const gChannels = GuildChannelStore?.getChannels?.(normalizedGuildId);
                 for (const entry of gChannels?.SELECTABLE ?? []) {
                     const ch = (entry as any)?.channel ?? entry;
                     if (!ch?.id) continue;
@@ -542,19 +637,21 @@ export function getAutocompleteSuggestions(
                     }
                 }
             }
-            for (const dm of ChannelStore?.getSortedPrivateChannels?.() ?? []) {
-                if (!dm?.id) continue;
-                const info = getChannelLabel(dm.id);
-                const s = prefixNorm ? fuzzyScore(prefixNorm, normalizeText(info.name)) : 50;
-                if (s > 0) {
-                    const safe = /\s/.test(info.name) ? `"${info.name}"` : info.name;
-                    items.push({
-                        id: dm.id,
-                        label: info.name,
-                        sub: info.isGroupDm ? "Group DM" : "DM",
-                        insert: `in:${safe} `,
-                        score: s,
-                    });
+            if (includeDms) {
+                for (const dm of ChannelStore?.getSortedPrivateChannels?.() ?? []) {
+                    if (!dm?.id) continue;
+                    const info = getChannelLabel(dm.id);
+                    const s = prefixNorm ? fuzzyScore(prefixNorm, normalizeText(info.name)) : 50;
+                    if (s > 0) {
+                        const safe = /\s/.test(info.name) ? `"${info.name}"` : info.name;
+                        items.push({
+                            id: dm.id,
+                            label: info.name,
+                            sub: info.isGroupDm ? "Group DM" : "DM",
+                            insert: `in:${safe} `,
+                            score: s,
+                        });
+                    }
                 }
             }
         } catch {

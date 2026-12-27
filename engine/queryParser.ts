@@ -12,6 +12,13 @@ import type {
 } from "../types";
 import { parseSmartDateInput } from "../utils/snowflake";
 
+export function normalizeGuildId(guildId?: string | null): string | undefined {
+    if (!guildId) return undefined;
+    const str = String(guildId).trim();
+    if (!str || str === "@me" || str === "null" || str === "undefined") return undefined;
+    return str;
+}
+
 export const HAS_MASK = {
     link: 1 << 0,
     embed: 1 << 1,

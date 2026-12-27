@@ -12,7 +12,7 @@ import type { MessageResult, ParsedQuery, SearchScope, SortMode } from "../types
 import { getChannelLabel, getUserAvatar } from "../utils/navigation";
 import { snowflakeToTimestamp } from "../utils/snowflake";
 import { indexRawMessages, normalizeRawMessageForIndex } from "./localIndex";
-import { matchesParsedQuery } from "./queryParser";
+import { matchesParsedQuery, normalizeGuildId } from "./queryParser";
 
 const SEARCH_CACHE_TTL_MS = 120_000;
 const SEARCH_CACHE_MAX_ENTRIES = 100;
@@ -64,15 +64,18 @@ function setCacheEntry(key: string, val: CachedRemoteResponse): void {
 }
 
 export function invalidateSearchCache(channelId?: string, guildId?: string): void {
-    if (!channelId && !guildId) {
+    const normGuildId = normalizeGuildId(guildId);
+    if (!channelId && !normGuildId) {
         searchCache.clear();
         return;
     }
     for (const key of Array.from(searchCache.keys())) {
         if (
             (channelId && key.includes(channelId)) ||
-            (guildId && key.includes(guildId)) ||
+            (normGuildId && key.includes(normGuildId)) ||
             key.startsWith("dm_tabs|") ||
+            key.startsWith("all_dms|") ||
+            key.startsWith("everything|") ||
             key.includes("|all_dms|") ||
             key.includes("|everything|")
         ) {
@@ -160,14 +163,51 @@ function buildSearchFilterPayload(
     return payload;
 }
 
+interface RemoteScopeFilter {
+    allowedChannelIds?: Set<string>;
+    requiredGuildId?: string;
+    onlyDms?: boolean;
+}
+
+function passesScopeFilter(doc: { channelId: string; guildId?: string; }, filter?: RemoteScopeFilter): boolean {
+    if (!filter) return true;
+    if (filter.allowedChannelIds && !filter.allowedChannelIds.has(doc.channelId)) {
+        return false;
+    }
+    const resolvedGuildId = normalizeGuildId(doc.guildId) ?? (() => {
+        try {
+            return normalizeGuildId(ChannelStore?.getChannel?.(doc.channelId)?.guild_id);
+        } catch {
+            return undefined;
+        }
+    })();
+    if (filter.requiredGuildId && resolvedGuildId !== filter.requiredGuildId) {
+        return false;
+    }
+    if (filter.onlyDms) {
+        if (resolvedGuildId) return false;
+        try {
+            const ch = ChannelStore?.getChannel?.(doc.channelId);
+            if (ch && !(ch.isDM?.() || ch.isGroupDM?.() || ch.type === 1 || ch.type === 3)) {
+                return false;
+            }
+        } catch {
+            // Keep when store unavailable
+        }
+    }
+    return true;
+}
+
 function mapRawHitToResult(raw: any, parsed: ParsedQuery, params: {
     resolvedAuthorIds: Set<string>;
     resolvedChannelIds: Set<string>;
     resolvedMentionIds: Set<string>;
     guildIdHint?: string;
+    scopeFilter?: RemoteScopeFilter;
 }): MessageResult | null {
     const doc = normalizeRawMessageForIndex(raw, params.guildIdHint);
     if (!doc) return null;
+    if (!passesScopeFilter(doc, params.scopeFilter)) return null;
 
     const evalRes = matchesParsedQuery(doc.contentNorm, doc.extraNorm, parsed, {
         authorId: doc.authorId,
@@ -189,7 +229,7 @@ function mapRawHitToResult(raw: any, parsed: ParsedQuery, params: {
     return {
         id: doc.id,
         channelId: doc.channelId,
-        guildId: doc.guildId ?? label.guildId,
+        guildId: normalizeGuildId(doc.guildId) ?? normalizeGuildId(label.guildId),
         channelName: label.name,
         guildName: label.guildName,
         isDm: label.isDm,
@@ -216,6 +256,7 @@ function extractHitsAndIndex(
         resolvedChannelIds: Set<string>;
         resolvedMentionIds: Set<string>;
         guildIdHint?: string;
+        scopeFilter?: RemoteScopeFilter;
     },
 ): MessageResult[] {
     const allRaw: any[] = [];
@@ -308,10 +349,16 @@ async function fetchSingleEndpoint(
     query: Record<string, any>,
     params: RemoteSearchParams,
     guildIdHint?: string,
+    scopeFilter?: RemoteScopeFilter,
 ): Promise<CachedRemoteResponse> {
-    const cacheKey = `${url}|${JSON.stringify(query)}|${params.parsed.raw}`;
+    const cacheKey = `${params.scope}|${url}|${JSON.stringify(query)}|${params.parsed.raw}`;
     const cached = searchCache.get(cacheKey);
-    if (cached) return cached;
+    if (cached) {
+        return {
+            ...cached,
+            results: cached.results.filter(r => passesScopeFilter(r, scopeFilter)),
+        };
+    }
 
     const res = await executeWithRetry(
         () => RestAPI.get({ url, query, oldFormErrors: true }),
@@ -327,7 +374,8 @@ async function fetchSingleEndpoint(
         resolvedAuthorIds: params.resolvedAuthorIds,
         resolvedChannelIds: params.resolvedChannelIds,
         resolvedMentionIds: params.resolvedMentionIds,
-        guildIdHint,
+        guildIdHint: normalizeGuildId(guildIdHint),
+        scopeFilter,
     });
 
     const offset = Number(query.offset ?? 0);
@@ -347,6 +395,7 @@ async function fetchSingleEndpoint(
 async function fetchDmTabs(
     params: RemoteSearchParams,
     filterPayload: Record<string, any>,
+    scopeFilter?: RemoteScopeFilter,
 ): Promise<CachedRemoteResponse> {
     const includeNsfw = settings?.store?.includeNsfw !== false;
     const channelIds = params.resolvedChannelIds.size > 0
@@ -373,9 +422,14 @@ async function fetchDmTabs(
         track_exact_total_hits: false,
     };
 
-    const cacheKey = `dm_tabs|${JSON.stringify(body)}|${params.parsed.raw}`;
+    const cacheKey = `dm_tabs|${params.scope}|${JSON.stringify(body)}|${params.parsed.raw}`;
     const cached = searchCache.get(cacheKey);
-    if (cached) return cached;
+    if (cached) {
+        return {
+            ...cached,
+            results: cached.results.filter(r => passesScopeFilter(r, scopeFilter)),
+        };
+    }
 
     const res = await executeWithRetry(
         () => RestAPI.post({
@@ -401,6 +455,7 @@ async function fetchDmTabs(
         resolvedAuthorIds: params.resolvedAuthorIds,
         resolvedChannelIds: params.resolvedChannelIds,
         resolvedMentionIds: params.resolvedMentionIds,
+        scopeFilter,
     });
 
     const response: CachedRemoteResponse = {
@@ -417,6 +472,7 @@ async function fetchDmTabs(
 async function fetchActiveDmsFallback(
     params: RemoteSearchParams,
     filterPayload: Record<string, any>,
+    scopeFilter?: RemoteScopeFilter,
 ): Promise<CachedRemoteResponse> {
     let targetIds: string[] = [];
     if (params.resolvedChannelIds.size > 0) {
@@ -450,7 +506,13 @@ async function fetchActiveDmsFallback(
                     offset: params.offset ?? 0,
                     ...filterPayload,
                 };
-                return await fetchSingleEndpoint(`/channels/${dmId}/messages/search`, query, params);
+                return await fetchSingleEndpoint(
+                    `/channels/${dmId}/messages/search`,
+                    query,
+                    params,
+                    undefined,
+                    scopeFilter ?? { allowedChannelIds: new Set([dmId]), onlyDms: true },
+                );
             } catch (err) {
                 if (isAbortError(err)) throw err;
                 return { results: [], totalResults: 0, nextCursor: null, hasMore: false };
@@ -483,10 +545,11 @@ async function fetchActiveDmsFallback(
 async function searchAllDms(
     params: RemoteSearchParams,
     filterPayload: Record<string, any>,
+    scopeFilter?: RemoteScopeFilter,
 ): Promise<CachedRemoteResponse> {
     if (dmTabsSupported) {
         try {
-            return await fetchDmTabs(params, filterPayload);
+            return await fetchDmTabs(params, filterPayload, scopeFilter);
         } catch (err: any) {
             if (isAbortError(err)) throw err;
             const status = Number(err?.status ?? err?.statusCode ?? 0);
@@ -497,7 +560,7 @@ async function searchAllDms(
             }
         }
     }
-    return fetchActiveDmsFallback(params, filterPayload);
+    return fetchActiveDmsFallback(params, filterPayload, scopeFilter);
 }
 
 function getPrioritizedGuildIds(currentGuildId?: string): string[] {
@@ -552,6 +615,49 @@ function deduplicateResults(items: MessageResult[]): MessageResult[] {
     return Array.from(seen.values());
 }
 
+function getChannelGuildId(channelId?: string): string | undefined {
+    if (!channelId) return undefined;
+    try {
+        return normalizeGuildId(ChannelStore?.getChannel?.(channelId)?.guild_id);
+    } catch {
+        return undefined;
+    }
+}
+
+function groupChannelIdsByGuild(channelIds: Iterable<string>): {
+    byGuild: Map<string, string[]>;
+    dmChannelIds: string[];
+} {
+    const byGuild = new Map<string, string[]>();
+    const dmChannelIds: string[] = [];
+
+    for (const id of channelIds) {
+        const gid = getChannelGuildId(id);
+        if (gid) {
+            const list = byGuild.get(gid) ?? [];
+            list.push(id);
+            byGuild.set(gid, list);
+        } else {
+            dmChannelIds.push(id);
+        }
+    }
+    return { byGuild, dmChannelIds };
+}
+
+function emptyRemoteResult(availableGuildIds: string[], startMs: number): RemoteSearchResult {
+    return {
+        results: [],
+        totalResults: 0,
+        hasMore: false,
+        nextOffset: 0,
+        nextCursor: null,
+        searchedGuildIds: [],
+        availableGuildIds,
+        latencyMs: performance.now() - startMs,
+        fromCache: false,
+    };
+}
+
 export async function searchRemoteApi(params: RemoteSearchParams): Promise<RemoteSearchResult> {
     const startMs = performance.now();
     throwIfAborted(params.signal);
@@ -560,26 +666,85 @@ export async function searchRemoteApi(params: RemoteSearchParams): Promise<Remot
     const sortOrder = params.sort === "oldest" ? "asc" : "desc";
     const offset = params.offset ?? 0;
 
+    const effectiveGuildId = normalizeGuildId(params.guildId) ?? getChannelGuildId(params.channelId);
+    const hasChannelFilter = params.parsed.channelQueries.length > 0;
+
     const variants = expandContentVariants(params.parsed, params);
     const contentList = variants ?? [params.parsed.apiContent];
 
-    const availableGuildIds = getPrioritizedGuildIds(params.guildId);
+    const availableGuildIds = getPrioritizedGuildIds(effectiveGuildId);
     const searchedGuildIds: string[] = [];
 
+    // Fail closed if user typed an in: filter that matched zero channels
+    if (hasChannelFilter && params.resolvedChannelIds.size === 0) {
+        return emptyRemoteResult(availableGuildIds, startMs);
+    }
+
     if (params.scope === "current_channel") {
-        if (!params.channelId) {
+        // Explicit in: filter searches only the explicitly specified channel(s)
+        if (hasChannelFilter) {
+            const { byGuild, dmChannelIds } = groupChannelIdsByGuild(Array.from(params.resolvedChannelIds).slice(0, 10));
+            const scopeFilter: RemoteScopeFilter = { allowedChannelIds: params.resolvedChannelIds };
+            const responses: CachedRemoteResponse[] = [];
+
+            const tasks: Array<Promise<CachedRemoteResponse>> = [];
+            for (const c of contentList) {
+                const filters = buildSearchFilterPayload(
+                    params.parsed,
+                    params.resolvedAuthorIds,
+                    params.resolvedMentionIds,
+                    c,
+                );
+                for (const [gid, chIds] of byGuild.entries()) {
+                    if (!searchedGuildIds.includes(gid)) searchedGuildIds.push(gid);
+                    const query: Record<string, any> = {
+                        sort_by: "timestamp",
+                        sort_order: sortOrder,
+                        offset,
+                        ...(includeNsfw ? { include_nsfw: true } : {}),
+                        channel_id: chIds.length === 1 ? chIds[0] : chIds,
+                        ...filters,
+                    };
+                    tasks.push(fetchSingleEndpoint(`/guilds/${gid}/messages/search`, query, params, gid, scopeFilter));
+                }
+                for (const dmId of dmChannelIds) {
+                    const query: Record<string, any> = {
+                        sort_by: "timestamp",
+                        sort_order: sortOrder,
+                        offset,
+                        ...filters,
+                    };
+                    tasks.push(fetchSingleEndpoint(`/channels/${dmId}/messages/search`, query, params, undefined, {
+                        allowedChannelIds: new Set([dmId]),
+                    }));
+                }
+            }
+
+            responses.push(...await Promise.all(tasks));
+            const merged = deduplicateResults(responses.flatMap(r => r.results));
+            const total = responses.reduce((acc, r) => acc + (r.totalResults ?? 0), 0);
+
             return {
-                results: [],
-                totalResults: 0,
-                hasMore: false,
-                nextOffset: 0,
+                results: merged,
+                totalResults: responses.some(r => r.totalResults !== null) ? total : null,
+                hasMore: responses.some(r => r.hasMore),
+                nextOffset: offset + 25,
                 nextCursor: null,
-                searchedGuildIds: [],
+                searchedGuildIds,
                 availableGuildIds,
-                latencyMs: 0,
+                latencyMs: performance.now() - startMs,
                 fromCache: false,
             };
         }
+
+        if (!params.channelId) {
+            return emptyRemoteResult(availableGuildIds, startMs);
+        }
+
+        const scopeFilter: RemoteScopeFilter = {
+            allowedChannelIds: new Set([params.channelId]),
+            ...(effectiveGuildId ? { requiredGuildId: effectiveGuildId } : {}),
+        };
 
         const responses = await Promise.all(contentList.map(c => {
             const filters = buildSearchFilterPayload(
@@ -588,23 +753,23 @@ export async function searchRemoteApi(params: RemoteSearchParams): Promise<Remot
                 params.resolvedMentionIds,
                 c,
             );
-            const url = params.guildId
-                ? `/guilds/${params.guildId}/messages/search`
+            const url = effectiveGuildId
+                ? `/guilds/${effectiveGuildId}/messages/search`
                 : `/channels/${params.channelId}/messages/search`;
             const query: Record<string, any> = {
                 sort_by: "timestamp",
                 sort_order: sortOrder,
                 offset,
-                ...(includeNsfw ? { include_nsfw: true } : {}),
-                ...(params.guildId ? { channel_id: params.channelId } : {}),
+                ...(effectiveGuildId && includeNsfw ? { include_nsfw: true } : {}),
+                ...(effectiveGuildId ? { channel_id: params.channelId } : {}),
                 ...filters,
             };
-            return fetchSingleEndpoint(url, query, params, params.guildId);
+            return fetchSingleEndpoint(url, query, params, effectiveGuildId, scopeFilter);
         }));
 
         const merged = deduplicateResults(responses.flatMap(r => r.results));
         const total = responses.reduce((acc, r) => acc + (r.totalResults ?? 0), 0);
-        if (params.guildId) searchedGuildIds.push(params.guildId);
+        if (effectiveGuildId) searchedGuildIds.push(effectiveGuildId);
 
         return {
             results: merged,
@@ -620,21 +785,16 @@ export async function searchRemoteApi(params: RemoteSearchParams): Promise<Remot
     }
 
     if (params.scope === "current_guild") {
-        if (!params.guildId) {
-            return {
-                results: [],
-                totalResults: 0,
-                hasMore: false,
-                nextOffset: 0,
-                nextCursor: null,
-                searchedGuildIds: [],
-                availableGuildIds,
-                latencyMs: 0,
-                fromCache: false,
-            };
+        if (!effectiveGuildId) {
+            return emptyRemoteResult(availableGuildIds, startMs);
         }
 
         const channelIds = Array.from(params.resolvedChannelIds).slice(0, 10);
+        const scopeFilter: RemoteScopeFilter = {
+            requiredGuildId: effectiveGuildId,
+            ...(hasChannelFilter ? { allowedChannelIds: params.resolvedChannelIds } : {}),
+        };
+
         const responses = await Promise.all(contentList.map(c => {
             const filters = buildSearchFilterPayload(
                 params.parsed,
@@ -650,12 +810,18 @@ export async function searchRemoteApi(params: RemoteSearchParams): Promise<Remot
                 ...(channelIds.length === 1 ? { channel_id: channelIds[0] } : channelIds.length > 1 ? { channel_id: channelIds } : {}),
                 ...filters,
             };
-            return fetchSingleEndpoint(`/guilds/${params.guildId}/messages/search`, query, params, params.guildId);
+            return fetchSingleEndpoint(
+                `/guilds/${effectiveGuildId}/messages/search`,
+                query,
+                params,
+                effectiveGuildId,
+                scopeFilter,
+            );
         }));
 
         const merged = deduplicateResults(responses.flatMap(r => r.results));
         const total = responses.reduce((acc, r) => acc + (r.totalResults ?? 0), 0);
-        searchedGuildIds.push(params.guildId);
+        searchedGuildIds.push(effectiveGuildId);
 
         return {
             results: merged,
@@ -671,6 +837,10 @@ export async function searchRemoteApi(params: RemoteSearchParams): Promise<Remot
     }
 
     if (params.scope === "all_dms") {
+        const scopeFilter: RemoteScopeFilter = {
+            onlyDms: true,
+            ...(hasChannelFilter ? { allowedChannelIds: params.resolvedChannelIds } : {}),
+        };
         const responses = await Promise.all(contentList.map(c => {
             const filters = buildSearchFilterPayload(
                 params.parsed,
@@ -678,7 +848,7 @@ export async function searchRemoteApi(params: RemoteSearchParams): Promise<Remot
                 params.resolvedMentionIds,
                 c,
             );
-            return searchAllDms(params, filters);
+            return searchAllDms(params, filters, scopeFilter);
         }));
 
         const merged = deduplicateResults(responses.flatMap(r => r.results));
@@ -698,9 +868,87 @@ export async function searchRemoteApi(params: RemoteSearchParams): Promise<Remot
         };
     }
 
+    // scope === "everything": if explicit in: filter is active, only hit the matched guilds/DMs
+    if (hasChannelFilter) {
+        const { byGuild, dmChannelIds } = groupChannelIdsByGuild(Array.from(params.resolvedChannelIds).slice(0, 15));
+        const scopeFilter: RemoteScopeFilter = { allowedChannelIds: params.resolvedChannelIds };
+        const tasks: Array<Promise<MessageResult[]>> = [];
+
+        if (dmChannelIds.length > 0) {
+            tasks.push((async () => {
+                try {
+                    const filters = buildSearchFilterPayload(
+                        params.parsed,
+                        params.resolvedAuthorIds,
+                        params.resolvedMentionIds,
+                        contentList[0],
+                    );
+                    const dmParams: RemoteSearchParams = {
+                        ...params,
+                        resolvedChannelIds: new Set(dmChannelIds),
+                    };
+                    const res = await searchAllDms(dmParams, filters, scopeFilter);
+                    if (res.results.length > 0) params.onBatch?.(res.results);
+                    return res.results;
+                } catch (err) {
+                    if (isAbortError(err)) throw err;
+                    return [];
+                }
+            })());
+        }
+
+        for (const [gid, chIds] of byGuild.entries()) {
+            searchedGuildIds.push(gid);
+            tasks.push((async () => {
+                try {
+                    const filters = buildSearchFilterPayload(
+                        params.parsed,
+                        params.resolvedAuthorIds,
+                        params.resolvedMentionIds,
+                        contentList[0],
+                    );
+                    const query: Record<string, any> = {
+                        sort_by: "timestamp",
+                        sort_order: sortOrder,
+                        offset: 0,
+                        ...(includeNsfw ? { include_nsfw: true } : {}),
+                        channel_id: chIds.length === 1 ? chIds[0] : chIds,
+                        ...filters,
+                    };
+                    const res = await fetchSingleEndpoint(
+                        `/guilds/${gid}/messages/search`,
+                        query,
+                        params,
+                        gid,
+                        scopeFilter,
+                    );
+                    if (res.results.length > 0) params.onBatch?.(res.results);
+                    return res.results;
+                } catch (err) {
+                    if (isAbortError(err)) throw err;
+                    return [];
+                }
+            })());
+        }
+
+        const parts = await Promise.all(tasks);
+        const merged = deduplicateResults(parts.flat());
+        return {
+            results: merged,
+            totalResults: merged.length,
+            hasMore: false,
+            nextOffset: 25,
+            nextCursor: null,
+            searchedGuildIds,
+            availableGuildIds: Array.from(byGuild.keys()),
+            latencyMs: performance.now() - startMs,
+            fromCache: false,
+        };
+    }
+
     // scope === "everything": search All DMs + current guild (or top 3 servers if not in a guild) in parallel
-    const initialGuilds = params.guildId
-        ? [params.guildId]
+    const initialGuilds = effectiveGuildId
+        ? [effectiveGuildId]
         : availableGuildIds.slice(0, 3);
 
     const tasks: Array<Promise<MessageResult[]>> = [];
@@ -714,7 +962,7 @@ export async function searchRemoteApi(params: RemoteSearchParams): Promise<Remot
                 params.resolvedMentionIds,
                 contentList[0],
             );
-            const res = await searchAllDms(params, filters);
+            const res = await searchAllDms(params, filters, { onlyDms: true });
             if (res.results.length > 0) params.onBatch?.(res.results);
             return res.results;
         } catch (err) {
@@ -741,7 +989,13 @@ export async function searchRemoteApi(params: RemoteSearchParams): Promise<Remot
                     ...(includeNsfw ? { include_nsfw: true } : {}),
                     ...filters,
                 };
-                const res = await fetchSingleEndpoint(`/guilds/${gid}/messages/search`, query, params, gid);
+                const res = await fetchSingleEndpoint(
+                    `/guilds/${gid}/messages/search`,
+                    query,
+                    params,
+                    gid,
+                    { requiredGuildId: gid },
+                );
                 if (res.results.length > 0) params.onBatch?.(res.results);
                 return res.results;
             } catch (err) {
@@ -776,8 +1030,12 @@ export async function searchAdditionalGuilds(
     results: MessageResult[];
     newlySearchedIds: string[];
 }> {
+    if (params.parsed.channelQueries.length > 0) {
+        return { results: [], newlySearchedIds: [] };
+    }
+
     const alreadySet = new Set(alreadySearchedIds);
-    const available = getPrioritizedGuildIds(params.guildId);
+    const available = getPrioritizedGuildIds(normalizeGuildId(params.guildId));
     const allRemaining = available.filter(id => !alreadySet.has(id));
     const remaining = batchLimit === "all" ? allRemaining : allRemaining.slice(0, batchLimit);
 
@@ -809,7 +1067,13 @@ export async function searchAdditionalGuilds(
                     ...(includeNsfw ? { include_nsfw: true } : {}),
                     ...filters,
                 };
-                const res = await fetchSingleEndpoint(`/guilds/${gid}/messages/search`, query, params, gid);
+                const res = await fetchSingleEndpoint(
+                    `/guilds/${gid}/messages/search`,
+                    query,
+                    params,
+                    gid,
+                    { requiredGuildId: gid },
+                );
                 if (res.results.length > 0) {
                     collected.push(...res.results);
                     params.onBatch?.(res.results);

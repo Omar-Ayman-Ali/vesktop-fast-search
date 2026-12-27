@@ -5,6 +5,7 @@
  */
 
 import {
+    ChannelStore,
     SelectedChannelStore,
     SelectedGuildStore,
     useCallback,
@@ -34,7 +35,7 @@ import {
     searchEntities,
 } from "./entitySearch";
 import { indexChannelHistory, searchLocalIndex, seedFromMessageCache } from "./localIndex";
-import { getActiveTokenAtCursor, hasAnyQueryCriteria, parseSearchQuery } from "./queryParser";
+import { getActiveTokenAtCursor, hasAnyQueryCriteria, normalizeGuildId, parseSearchQuery } from "./queryParser";
 import {
     loadRecentSearches,
     removeRecentSearch,
@@ -93,21 +94,80 @@ export function subscribeSpotlight(listener: (state: SpotlightState) => void): (
     return () => spotlightListeners.delete(listener);
 }
 
+export function resolveEffectiveContext(
+    guildId?: string | null,
+    channelId?: string | null,
+    allowSelectedFallback = false,
+): { guildId?: string; channelId?: string; } {
+    let resolvedChannelId = channelId ? String(channelId) : undefined;
+    let resolvedGuildId = normalizeGuildId(guildId);
+
+    if (resolvedChannelId) {
+        try {
+            const ch = ChannelStore?.getChannel?.(resolvedChannelId);
+            if (ch?.isDM?.() || ch?.isGroupDM?.() || ch?.isPrivate?.() || ch?.type === 1 || ch?.type === 3) {
+                resolvedGuildId = undefined;
+            } else {
+                const chGuildId = normalizeGuildId(ch?.guild_id);
+                if (chGuildId) resolvedGuildId = chGuildId;
+            }
+        } catch {
+            // Ignore store access errors
+        }
+        return { guildId: resolvedGuildId, channelId: resolvedChannelId };
+    }
+
+    if (allowSelectedFallback) {
+        try {
+            const selectedChannelId = SelectedChannelStore?.getChannelId?.();
+            if (selectedChannelId) {
+                const ch = typeof ChannelStore?.getChannel === "function"
+                    ? ChannelStore.getChannel(selectedChannelId)
+                    : undefined;
+                if (ch) {
+                    const isPrivate = Boolean(
+                        ch.isDM?.() || ch.isGroupDM?.() || ch.isPrivate?.() || ch.type === 1 || ch.type === 3,
+                    );
+                    const chGuildId = isPrivate ? undefined : normalizeGuildId(ch.guild_id);
+                    if (!resolvedGuildId || chGuildId === resolvedGuildId) {
+                        resolvedChannelId = String(selectedChannelId);
+                        resolvedGuildId = isPrivate ? undefined : (resolvedGuildId ?? chGuildId);
+                    }
+                } else if (typeof ChannelStore?.getChannel !== "function") {
+                    resolvedChannelId = String(selectedChannelId);
+                }
+            }
+            if (!resolvedGuildId && !resolvedChannelId) {
+                resolvedGuildId = normalizeGuildId(SelectedGuildStore?.getGuildId?.());
+            }
+        } catch {
+            // Ignore store access errors
+        }
+    }
+
+    return { guildId: resolvedGuildId, channelId: resolvedChannelId };
+}
+
 export function openSpotlight(opts?: {
     scope?: SearchScope;
     initialQuery?: string;
     guildId?: string;
     channelId?: string;
 }): void {
-    const channelId = opts?.channelId ?? SelectedChannelStore?.getChannelId?.() ?? undefined;
-    const guildId = opts?.guildId ?? SelectedGuildStore?.getGuildId?.() ?? undefined;
+    const rawChannelId = opts?.channelId ?? SelectedChannelStore?.getChannelId?.() ?? undefined;
+    const rawGuildId = opts?.guildId ?? SelectedGuildStore?.getGuildId?.() ?? undefined;
+    const resolved = resolveEffectiveContext(rawGuildId, rawChannelId, false);
+    const allowed = getAvailableScopes(resolved.guildId, resolved.channelId);
+    const requestedScope = opts?.scope ?? "everything";
+    const scope = allowed.includes(requestedScope) ? requestedScope : allowed[0];
+
     activeHeaderBar?.close();
     spotlightState = {
         open: true,
-        scope: opts?.scope ?? "everything",
+        scope,
         initialQuery: opts?.initialQuery ?? "",
-        guildId,
-        channelId,
+        guildId: resolved.guildId,
+        channelId: resolved.channelId,
     };
     emitSpotlight();
 }
@@ -126,18 +186,26 @@ export function isSpotlightOpen(): boolean {
 }
 
 export function handleFocusSearchEvent(prefillCurrentChannel: boolean): void {
+    const resolved = resolveEffectiveContext(
+        SelectedGuildStore?.getGuildId?.(),
+        SelectedChannelStore?.getChannelId?.(),
+        true,
+    );
+    const allowed = getAvailableScopes(resolved.guildId, resolved.channelId);
+    const defaultScope = getDefaultScopeSetting();
+    const targetScope: SearchScope = prefillCurrentChannel && resolved.channelId
+        ? (allowed.includes(defaultScope) ? defaultScope : allowed[0])
+        : "everything";
+
     if (prefillCurrentChannel && settings.store.replaceHeaderSearchBar && activeHeaderBar) {
-        const channelId = SelectedChannelStore?.getChannelId?.();
-        const defaultScope = getDefaultScopeSetting();
-        const targetScope: SearchScope = channelId ? defaultScope : "everything";
         activeHeaderBar.focus(targetScope);
         return;
     }
 
     openSpotlight({
-        scope: prefillCurrentChannel && SelectedChannelStore?.getChannelId?.()
-            ? getDefaultScopeSetting()
-            : "everything",
+        scope: targetScope,
+        guildId: resolved.guildId,
+        channelId: resolved.channelId,
     });
 }
 
@@ -195,10 +263,10 @@ function mergeMessageResults(
     return merged;
 }
 
-export function getAvailableScopes(guildId?: string, channelId?: string): SearchScope[] {
+export function getAvailableScopes(guildId?: string | null, channelId?: string | null): SearchScope[] {
     const scopes: SearchScope[] = [];
     if (channelId) scopes.push("current_channel");
-    if (guildId) scopes.push("current_guild");
+    if (normalizeGuildId(guildId)) scopes.push("current_guild");
     scopes.push("all_dms", "everything");
     return scopes;
 }
@@ -209,12 +277,33 @@ export function useFastSearch(options: {
     initialScope: SearchScope;
     isOpen: boolean;
     onClose?: () => void;
+    allowSelectedFallback?: boolean;
 }) {
-    const { guildId, channelId, initialScope, isOpen, onClose } = options;
+    const {
+        guildId: rawGuildId,
+        channelId: rawChannelId,
+        initialScope,
+        isOpen,
+        onClose,
+        allowSelectedFallback = false,
+    } = options;
+
+    const effectiveContext = resolveEffectiveContext(rawGuildId, rawChannelId, allowSelectedFallback);
+    const guildId = effectiveContext.guildId;
+    const channelId = effectiveContext.channelId;
+    const availableScopes = useMemo(
+        () => getAvailableScopes(guildId, channelId),
+        [guildId, channelId],
+    );
 
     const [query, setQuery] = useState("");
     const [cursorPos, setCursorPos] = useState(0);
-    const [scope, setScope] = useState<SearchScope>(initialScope);
+    const [scope, setScopeState] = useState<SearchScope>(
+        availableScopes.includes(initialScope) ? initialScope : availableScopes[0],
+    );
+    const setScope = useCallback((next: SearchScope) => {
+        setScopeState(availableScopes.includes(next) ? next : availableScopes[0]);
+    }, [availableScopes]);
     const [sort, setSort] = useState<SortMode>("newest");
     const [category, setCategory] = useState<ResultCategory>("all");
 
@@ -244,13 +333,22 @@ export function useFastSearch(options: {
 
     // Sync initial scope when chat context changes
     useEffect(() => {
-        const allowed = getAvailableScopes(guildId, channelId);
-        if (!allowed.includes(initialScope)) {
-            setScope(allowed[0]);
+        if (!availableScopes.includes(initialScope)) {
+            setScopeState(availableScopes[0]);
         } else {
-            setScope(initialScope);
+            setScopeState(initialScope);
         }
-    }, [guildId, channelId, initialScope]);
+    }, [guildId, channelId, initialScope, availableScopes]);
+
+    // Immediately abort in-flight remote calls and drop stale results on context/scope/sort changes
+    useEffect(() => {
+        remoteAbortRef.current?.abort();
+        remoteAbortRef.current = null;
+        requestSeqRef.current++;
+        searchedGuildIdsRef.current = [];
+        setRemoteResults([]);
+        setRemoteState(INITIAL_REMOTE_STATE);
+    }, [guildId, channelId, scope, sort]);
 
     useEffect(() => {
         if (!isOpen) return;
@@ -259,6 +357,14 @@ export function useFastSearch(options: {
     }, [isOpen]);
 
     const parsed: ParsedQuery = useMemo(() => parseSearchQuery(query), [query]);
+
+    useEffect(() => {
+        if (parsed.entityType) {
+            setCategory(parsed.entityType);
+        } else if (scope === "current_channel") {
+            setCategory("all");
+        }
+    }, [parsed.entityType, scope]);
 
     const resolvedAuthorIds = useMemo(() => {
         const set = new Set<string>();
@@ -272,9 +378,15 @@ export function useFastSearch(options: {
 
     const resolvedChannelIds = useMemo(() => {
         const set = new Set<string>();
-        const scopeGuild = scope === "current_guild" ? guildId : undefined;
         for (const cq of parsed.channelQueries) {
-            for (const id of resolveChannelQueryToIds(cq, scopeGuild)) {
+            const ids = scope === "current_guild"
+                ? resolveChannelQueryToIds(cq, guildId, { restrictToGuild: true })
+                : scope === "current_channel"
+                    ? resolveChannelQueryToIds(cq, guildId, { preferGuild: true })
+                    : scope === "all_dms"
+                        ? resolveChannelQueryToIds(cq, undefined, { onlyDms: true })
+                        : resolveChannelQueryToIds(cq, guildId);
+            for (const id of ids) {
                 set.add(id);
             }
         }
@@ -297,25 +409,29 @@ export function useFastSearch(options: {
     );
 
     const autocompleteSuggestions: AutocompleteSuggestion[] = useMemo(
-        () => getAutocompleteSuggestions(activeToken, { guildId, channelId }),
-        [activeToken, guildId, channelId],
+        () => getAutocompleteSuggestions(activeToken, { guildId, channelId, scope }),
+        [activeToken, guildId, channelId, scope],
     );
 
     useEffect(() => {
         setAutocompleteIndex(0);
     }, [autocompleteSuggestions.length, activeToken?.prefixText]);
 
-    // Instant 0ms Local Index + Entity Search
+    // Instant 0ms Local Index + Scoped Entity Search
     useEffect(() => {
         if (!isOpen) return;
 
         const hasCriteria = hasAnyQueryCriteria(parsed);
         if (!hasCriteria) {
+            remoteAbortRef.current?.abort();
+            requestSeqRef.current++;
+            searchedGuildIdsRef.current = [];
             setLocalResults([]);
             setLocalElapsedMs(0);
             setEntityResults({ channels: [], people: [], servers: [], elapsedMs: 0 });
             setRemoteResults([]);
             setRemoteState(INITIAL_REMOTE_STATE);
+            setCategory("all");
             return;
         }
 
@@ -332,18 +448,21 @@ export function useFastSearch(options: {
         setLocalResults(local.results);
         setLocalElapsedMs(local.elapsedMs);
 
-        // Run entity search when user typed plain keywords (and not solely filtering messages)
+        // Never mix other chats/rooms/people/servers when searching inside current_channel
         const entityQuery = parsed.apiContent.replaceAll("\"", "").trim();
-        if (entityQuery.length >= 1 && parsed.authorQueries.length === 0 && parsed.hasTypes.length === 0) {
+        if (
+            scope !== "current_channel" &&
+            entityQuery.length >= 1 &&
+            parsed.authorQueries.length === 0 &&
+            parsed.hasTypes.length === 0 &&
+            parsed.channelQueries.length === 0
+        ) {
             const entities = searchEntities(entityQuery, { guildId, channelId, scope, limitPerKind: 6 });
             setEntityResults(entities);
         } else {
             setEntityResults({ channels: [], people: [], servers: [], elapsedMs: 0 });
         }
 
-        if (parsed.entityType) {
-            setCategory(parsed.entityType);
-        }
         setSelectedIndex(0);
     }, [
         isOpen,
@@ -481,6 +600,10 @@ export function useFastSearch(options: {
         }
         if (!settings.store.autoSearchApi || !hasAnyQueryCriteria(parsed)) {
             remoteAbortRef.current?.abort();
+            requestSeqRef.current++;
+            searchedGuildIdsRef.current = [];
+            setRemoteResults([]);
+            setRemoteState(INITIAL_REMOTE_STATE);
             return;
         }
 
@@ -737,6 +860,9 @@ export function useFastSearch(options: {
     }, []);
 
     return {
+        effectiveGuildId: guildId,
+        effectiveChannelId: channelId,
+        availableScopes,
         query,
         setQuery,
         cursorPos,

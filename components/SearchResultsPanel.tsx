@@ -9,7 +9,7 @@ import { React, useEffect, useRef } from "@webpack/common";
 
 import { getLocalIndexStats } from "../engine/localIndex";
 import { extractHighlightSegments } from "../engine/queryParser";
-import { getAvailableScopes, useFastSearch } from "../engine/searchController";
+import { useFastSearch } from "../engine/searchController";
 import { settings } from "../settings";
 import type {
     AutocompleteSuggestion,
@@ -19,7 +19,7 @@ import type {
     SearchScope,
     SortMode,
 } from "../types";
-import { getMessageLink } from "../utils/navigation";
+import { getChannelLabel, getMessageLink } from "../utils/navigation";
 import { formatExactTime, formatRelativeTime } from "../utils/snowflake";
 import {
     AtIcon,
@@ -30,10 +30,11 @@ import {
     CopyIcon,
     DatabaseIcon,
     HashIcon,
-    JumpIcon,
     PaperclipIcon,
     PinIcon,
     ServerIcon,
+    ThreadIcon,
+    UsersIcon,
 } from "./Icons";
 
 export type FastSearchControllerState = ReturnType<typeof useFastSearch>;
@@ -114,25 +115,31 @@ const SCOPE_LABELS: Record<SearchScope, string> = {
     current_channel: "This Chat",
     current_guild: "Server",
     all_dms: "All DMs",
-    everything: "Everything",
+    everything: "All Chats",
 };
 
-const QUICK_CHIPS: Array<{ label: string; token: string; }> = [
-    { label: "From me", token: "from:me" },
-    { label: "Images", token: "has:image" },
-    { label: "Files", token: "has:file" },
-    { label: "Links", token: "has:link" },
-    { label: "Pinned", token: "pinned:true" },
-    { label: "Last 7d", token: "after:7d" },
+const SORT_TABS: Array<{ id: SortMode; label: string; }> = [
+    { id: "newest", label: "New" },
+    { id: "oldest", label: "Old" },
+    { id: "relevant", label: "Relevant" },
+];
+
+const QUICK_CHIPS: Array<{ prefix: string; value: string; token: string; }> = [
+    { prefix: "from:", value: "me", token: "from:me" },
+    { prefix: "has:", value: "image", token: "has:image" },
+    { prefix: "has:", value: "file", token: "has:file" },
+    { prefix: "has:", value: "link", token: "has:link" },
+    { prefix: "pinned:", value: "true", token: "pinned:true" },
+    { prefix: "after:", value: "7d", token: "after:7d" },
 ];
 
 const SYNTAX_EXAMPLES: Array<{ label: string; query: string; desc: string; }> = [
-    { label: "\"exact phrase\"", query: "\"exact phrase\"", desc: "Match exact phrase" },
-    { label: "-exclude", query: "hello -spam", desc: "Exclude keyword" },
-    { label: "/regex/i", query: "/err(or)?\\s+\\d+/i", desc: "Regular expression" },
-    { label: "foo OR bar", query: "deploy OR release", desc: "Either keyword" },
-    { label: "from:me has:file", query: "from:me has:file", desc: "Your uploaded files" },
-    { label: "after:7d", query: "after:7d", desc: "Messages from last 7 days" },
+    { label: "from:user", query: "from:me", desc: "messages from a specific user" },
+    { label: "has:file", query: "has:file", desc: "link, embed, image, or file" },
+    { label: "\"exact phrase\"", query: "\"exact phrase\"", desc: "match an exact phrase" },
+    { label: "after:7d", query: "after:7d", desc: "messages from the last 7 days" },
+    { label: "-exclude", query: "hello -spam", desc: "exclude a keyword" },
+    { label: "/regex/i", query: "/err(or)?\\s+\\d+/i", desc: "regular expression match" },
 ];
 
 interface SearchResultsPanelProps {
@@ -150,25 +157,39 @@ function renderEntityIcon(entity: EntityResult) {
         return <img className="vc-fs-avatar-sm" src={entity.avatarUrl} alt="" />;
     }
     if (entity.iconUrl) {
-        return <img className="vc-fs-avatar-sm" src={entity.iconUrl} alt="" />;
+        return <img className="vc-fs-avatar-sm vc-fs-avatar-guild" src={entity.iconUrl} alt="" />;
     }
     if (entity.kind === "guild") {
         return (
             <span className="vc-fs-entity-icon">
-                <ServerIcon size={14} />
+                <ServerIcon size={16} />
+            </span>
+        );
+    }
+    if (entity.kind === "thread") {
+        return (
+            <span className="vc-fs-entity-icon">
+                <ThreadIcon size={16} />
+            </span>
+        );
+    }
+    if (entity.kind === "group_dm") {
+        return (
+            <span className="vc-fs-entity-icon">
+                <UsersIcon size={16} />
             </span>
         );
     }
     if (entity.kind === "user" || entity.kind === "dm") {
         return (
             <span className="vc-fs-entity-icon">
-                <AtIcon size={14} />
+                <AtIcon size={16} />
             </span>
         );
     }
     return (
         <span className="vc-fs-entity-icon">
-            <HashIcon size={14} />
+            <HashIcon size={16} />
         </span>
     );
 }
@@ -193,6 +214,35 @@ function SourceBadge({ source }: { source: MessageResult["source"]; }) {
             <BoltIcon size={10} />
         </span>
     );
+}
+
+interface MessageGroup {
+    key: string;
+    channelId: string;
+    channelName: string;
+    guildName?: string;
+    isDm: boolean;
+    messages: MessageResult[];
+}
+
+function groupConsecutiveMessages(messages: MessageResult[]): MessageGroup[] {
+    const groups: MessageGroup[] = [];
+    for (const msg of messages) {
+        const last = groups[groups.length - 1];
+        if (last && last.channelId === msg.channelId) {
+            last.messages.push(msg);
+        } else {
+            groups.push({
+                key: `${msg.channelId}-${msg.id}`,
+                channelId: msg.channelId,
+                channelName: msg.channelName,
+                guildName: msg.guildName,
+                isDm: msg.isDm,
+                messages: [msg],
+            });
+        }
+    }
+    return groups;
 }
 
 export function SearchResultsPanel({
@@ -244,6 +294,8 @@ export function SearchResultsPanel({
         channelIndexProgress,
         startIndexCurrentChannel,
         cancelIndexCurrentChannel,
+        availableScopes,
+        effectiveChannelId,
     } = controller;
 
     useEffect(() => {
@@ -251,13 +303,14 @@ export function SearchResultsPanel({
     }, [selectedIndex]);
 
     const remainingServers = Math.max(0, remoteState.totalGuildsAvailable - remoteState.searchedGuildsCount);
-    const availableScopes = getAvailableScopes(guildId, channelId);
     const totalEntitiesCount =
         entityResults.channels.length +
         entityResults.people.length +
         entityResults.servers.length;
 
     const indexStats = getLocalIndexStats();
+    const resolvedChannelId = effectiveChannelId ?? channelId;
+    const channelLabel = resolvedChannelId ? getChannelLabel(resolvedChannelId) : null;
 
     const handleSelectSuggestion = (suggestion: AutocompleteSuggestion) => {
         applyAutocomplete(suggestion);
@@ -276,7 +329,7 @@ export function SearchResultsPanel({
                 ? entity.subtitle.slice(1)
                 : entity.title;
             const token = /\s/.test(clean) ? `from:"${clean}"` : `from:${clean}`;
-            const next = query.trim() ? `${token} ` : `${token} `;
+            const next = `${token} `;
             setQuery(next);
             setCursorPos(next.length);
             onRefocusInput();
@@ -300,12 +353,18 @@ export function SearchResultsPanel({
         { id: "servers", label: "Servers", count: entityResults.servers.length },
     ];
 
+    const messageGroups = groupConsecutiveMessages(visibleMessages);
+    const displayHitCount =
+        remoteState.totalResults !== null && scope !== "everything" && remoteState.totalResults > mergedMessages.length
+            ? remoteState.totalResults
+            : mergedMessages.length;
+
     let flatIdxCounter = 0;
 
     return (
         <div className={`vc-fs-panel ${mode === "spotlight" ? "vc-fs-panel-spotlight" : "vc-fs-panel-dropdown"}`}>
-            {/* Scope & Sort Row */}
-            <div className="vc-fs-controls">
+            {/* Top Scope Bar */}
+            <div className="vc-fs-scope-bar">
                 <div className="vc-fs-scopes" role="tablist" aria-label="Search scope">
                     {availableScopes.map(s => (
                         <button
@@ -319,29 +378,28 @@ export function SearchResultsPanel({
                                 onRefocusInput();
                             }}
                         >
-                            {SCOPE_LABELS[s]}
+                            {s === "current_channel" && channelLabel
+                                ? (channelLabel.isDm ? `@${channelLabel.name}` : `#${channelLabel.name}`)
+                                : SCOPE_LABELS[s]}
                         </button>
                     ))}
                 </div>
 
-                <div className="vc-fs-right-controls">
-                    <select
-                        className="vc-fs-sort-select"
-                        aria-label="Sort results"
-                        value={sort}
-                        onChange={ev => {
-                            setSort(ev.target.value as SortMode);
-                            onRefocusInput();
-                        }}
+                {scope === "current_channel" && channelLabel && (
+                    <span
+                        className="vc-fs-scope-hint"
+                        title={
+                            parsed.channelQueries.length > 0
+                                ? "Using explicit in: channel filter"
+                                : "Results are strictly limited to this chat"
+                        }
                     >
-                        <option value="newest">Newest</option>
-                        <option value="relevant">Relevant</option>
-                        <option value="oldest">Oldest</option>
-                    </select>
-                </div>
+                        {parsed.channelQueries.length > 0 ? "Filtered by in:" : "This chat only"}
+                    </span>
+                )}
             </div>
 
-            {/* Quick filter chips */}
+            {/* Filter Options Strip (Discord search token style) */}
             <div className="vc-fs-chips-row">
                 {QUICK_CHIPS.map(chip => {
                     const active = new RegExp(`(?:^|\\s)${chip.token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=\\s|$)`, "i").test(query);
@@ -355,7 +413,8 @@ export function SearchResultsPanel({
                                 onRefocusInput();
                             }}
                         >
-                            {chip.label}
+                            <span className="vc-fs-chip-key">{chip.prefix}</span>
+                            <span className="vc-fs-chip-val">{chip.value}</span>
                         </button>
                     );
                 })}
@@ -372,13 +431,14 @@ export function SearchResultsPanel({
                     }}
                     title="Insert /regex/i pattern"
                 >
-                    /regex/
+                    <span className="vc-fs-chip-val">/regex/</span>
                 </button>
             </div>
 
-            {/* Inline Autocomplete Bar */}
+            {/* Inline Autocomplete Popover Section */}
             {autocompleteSuggestions.length > 0 && (
                 <div className="vc-fs-autocomplete" role="listbox" aria-label="Search suggestions">
+                    <div className="vc-fs-ac-header">Search Options</div>
                     {autocompleteSuggestions.map((sug, idx) => (
                         <button
                             key={`${sug.label}-${idx}`}
@@ -396,37 +456,59 @@ export function SearchResultsPanel({
                 </div>
             )}
 
-            {/* Category Tabs when search has entities or messages */}
+            {/* Discord-style Results Header (Count + Sort Tabs) */}
             {hasCriteria && (totalEntitiesCount > 0 || mergedMessages.length > 0) && (
-                <div className="vc-fs-cats">
-                    {categories.map(cat => (
-                        <button
-                            key={cat.id}
-                            type="button"
-                            className={`vc-fs-cat-btn ${category === cat.id ? "is-active" : ""}`}
-                            onClick={() => {
-                                setCategory(cat.id);
-                                onRefocusInput();
-                            }}
-                        >
-                            <span>{cat.label}</span>
-                            <span className="vc-fs-cat-count">{cat.count}</span>
-                        </button>
-                    ))}
+                <div className="vc-fs-results-header">
+                    <div className="vc-fs-cats" role="tablist" aria-label="Result categories">
+                        {categories.map(cat => (
+                            <button
+                                key={cat.id}
+                                type="button"
+                                role="tab"
+                                aria-selected={category === cat.id}
+                                className={`vc-fs-cat-btn ${category === cat.id ? "is-active" : ""}`}
+                                onClick={() => {
+                                    setCategory(cat.id);
+                                    onRefocusInput();
+                                }}
+                            >
+                                <span>{cat.label}</span>
+                                <span className="vc-fs-cat-count">{cat.count}</span>
+                            </button>
+                        ))}
+                    </div>
+
+                    <div className="vc-fs-sort-tabs" role="tablist" aria-label="Sort results">
+                        {SORT_TABS.map(tab => (
+                            <button
+                                key={tab.id}
+                                type="button"
+                                role="tab"
+                                aria-selected={sort === tab.id}
+                                className={`vc-fs-sort-tab ${sort === tab.id ? "is-active" : ""}`}
+                                onClick={() => {
+                                    setSort(tab.id);
+                                    onRefocusInput();
+                                }}
+                            >
+                                {tab.label}
+                            </button>
+                        ))}
+                    </div>
                 </div>
             )}
 
-            {/* Regex Warning */}
+            {/* Inline Status Notices (Discord inline notice style) */}
             {parsed.regexError && (
                 <div className="vc-fs-banner vc-fs-banner-warn">
                     Invalid regex: {parsed.regexError}
                 </div>
             )}
 
-            {/* Indexing / API Status Banners */}
             {remoteState.indexing && (
                 <div className="vc-fs-banner vc-fs-banner-info">
-                    {remoteState.indexingMessage || "Discord is indexing older messages — retrying automatically..."}
+                    <span className="vc-fs-spinner vc-fs-spinner-sm" />
+                    <span>{remoteState.indexingMessage || "Discord is indexing older messages — retrying automatically..."}</span>
                 </div>
             )}
 
@@ -443,13 +525,13 @@ export function SearchResultsPanel({
                 </div>
             )}
 
-            {/* Scrollable Body */}
+            {/* Scrollable Results Body */}
             <div className="vc-fs-body">
                 {!hasCriteria ? (
                     <div className="vc-fs-empty-state">
                         {recentSearches.length > 0 && (
                             <div className="vc-fs-section">
-                                <div className="vc-fs-section-title">Recent Searches</div>
+                                <div className="vc-fs-section-title">History</div>
                                 <div className="vc-fs-recent-list">
                                     {recentSearches.map(item => (
                                         <div key={item} className="vc-fs-recent-row">
@@ -458,17 +540,17 @@ export function SearchResultsPanel({
                                                 className="vc-fs-recent-btn"
                                                 onClick={() => insertQueryExample(item)}
                                             >
-                                                <ClockIcon size={13} />
+                                                <ClockIcon size={14} className="vc-fs-recent-icon" />
                                                 <span>{item}</span>
                                             </button>
                                             <button
                                                 type="button"
                                                 className="vc-fs-recent-del"
-                                                title="Remove recent search"
-                                                aria-label="Remove recent search"
+                                                title="Remove from history"
+                                                aria-label="Remove from history"
                                                 onClick={() => deleteRecentItem(item)}
                                             >
-                                                <CloseIcon size={12} />
+                                                <CloseIcon size={14} />
                                             </button>
                                         </div>
                                     ))}
@@ -477,13 +559,13 @@ export function SearchResultsPanel({
                         )}
 
                         <div className="vc-fs-section">
-                            <div className="vc-fs-section-title">Power Search Syntax</div>
-                            <div className="vc-fs-examples-grid">
+                            <div className="vc-fs-section-title">Search Options</div>
+                            <div className="vc-fs-examples-list">
                                 {SYNTAX_EXAMPLES.map(ex => (
                                     <button
                                         key={ex.label}
                                         type="button"
-                                        className="vc-fs-example-card"
+                                        className="vc-fs-example-row"
                                         onClick={() => insertQueryExample(ex.query)}
                                     >
                                         <code className="vc-fs-example-code">{ex.label}</code>
@@ -497,14 +579,14 @@ export function SearchResultsPanel({
                             <div className="vc-fs-index-info">
                                 <DatabaseIcon size={13} />
                                 <span>
-                                    Local index: <strong>{indexStats.count.toLocaleString()}</strong> msgs across{" "}
+                                    Local cache: <strong>{indexStats.count.toLocaleString()}</strong> msgs ·{" "}
                                     <strong>{indexStats.channelCount}</strong> chats
                                 </span>
                             </div>
-                            {channelId && (
+                            {resolvedChannelId && (
                                 isIndexingChannel ? (
                                     <div className="vc-fs-row-gap">
-                                        <span className="vc-fs-muted">+{channelIndexProgress} indexed...</span>
+                                        <span className="vc-fs-muted">+{channelIndexProgress} indexed</span>
                                         <button
                                             type="button"
                                             className="vc-fs-mini-btn"
@@ -518,9 +600,9 @@ export function SearchResultsPanel({
                                         type="button"
                                         className="vc-fs-mini-btn"
                                         onClick={() => void startIndexCurrentChannel()}
-                                        title="Pre-index recent 1,000 messages from this chat for instant offline search"
+                                        title="Pre-index recent 1,000 messages from this chat for instant search"
                                     >
-                                        Index This Chat
+                                        Index Chat
                                     </button>
                                 )
                             )}
@@ -528,10 +610,10 @@ export function SearchResultsPanel({
                     </div>
                 ) : (
                     <>
-                        {/* Entity Matches */}
+                        {/* Entity Matches (Quick Switcher rows) */}
                         {visibleEntities.length > 0 && (
                             <div className="vc-fs-section">
-                                <div className="vc-fs-section-title">Chats, People & Servers</div>
+                                <div className="vc-fs-section-title">Chats, People &amp; Servers</div>
                                 {visibleEntities.map(entity => {
                                     const currentIdx = flatIdxCounter++;
                                     const isSelected = currentIdx === selectedIndex;
@@ -559,7 +641,7 @@ export function SearchResultsPanel({
                                                         applyFilterFromEntity(entity);
                                                     }}
                                                 >
-                                                    {entity.kind === "user" ? "From" : "In"}
+                                                    {entity.kind === "user" ? "from:" : "in:"}
                                                 </button>
                                             )}
                                         </div>
@@ -568,125 +650,158 @@ export function SearchResultsPanel({
                             </div>
                         )}
 
-                        {/* Message Matches */}
+                        {/* Message Matches grouped by channel (Discord Search Results sidebar layout) */}
                         {visibleMessages.length > 0 && (
-                            <div className="vc-fs-section">
-                                <div className="vc-fs-section-title">
-                                    Messages
+                            <div className="vc-fs-section vc-fs-msg-section">
+                                <div className="vc-fs-results-count-bar">
+                                    <span className="vc-fs-results-count">
+                                        {displayHitCount.toLocaleString()} {displayHitCount === 1 ? "Result" : "Results"}
+                                    </span>
                                     {remoteState.totalResults !== null && scope !== "everything" && (
-                                        <span className="vc-fs-muted"> · {remoteState.totalResults.toLocaleString()} server total</span>
+                                        <span className="vc-fs-muted">
+                                            {parsed.channelQueries.length > 0
+                                                ? "matching filter"
+                                                : scope === "current_channel"
+                                                    ? "in this chat"
+                                                    : scope === "all_dms"
+                                                        ? "in DMs"
+                                                        : "in server"}
+                                        </span>
                                     )}
                                 </div>
 
-                                {visibleMessages.map(msg => {
-                                    const currentIdx = flatIdxCounter++;
-                                    const isSelected = currentIdx === selectedIndex;
-                                    const displayBody = msg.content || msg.embedSummary || (
-                                        msg.attachments.length > 0
-                                            ? msg.attachments.map(a => a.filename).join(", ")
-                                            : "[Embed / Attachment]"
-                                    );
-                                    const segments = extractHighlightSegments(displayBody, parsed, 220);
-
-                                    return (
-                                        <div
-                                            key={msg.id}
-                                            ref={isSelected ? activeRowRef : undefined}
-                                            className={`vc-fs-msg-row ${isSelected ? "is-selected" : ""}`}
-                                            onMouseEnter={() => setSelectedIndex(currentIdx)}
-                                            onClick={() => activateItem({ kind: "message", message: msg })}
-                                        >
-                                            <img
-                                                className="vc-fs-msg-avatar"
-                                                src={msg.authorAvatarUrl}
-                                                alt=""
-                                            />
-                                            <div className="vc-fs-msg-content">
-                                                <div className="vc-fs-msg-header">
-                                                    <span className="vc-fs-msg-author">{msg.authorDisplay}</span>
-                                                    <span className="vc-fs-msg-ctx">
-                                                        {msg.isDm ? `@${msg.channelName}` : `#${msg.channelName}`}
-                                                        {msg.guildName ? ` · ${msg.guildName}` : ""}
-                                                    </span>
-                                                    <span
-                                                        className="vc-fs-msg-time"
-                                                        title={formatExactTime(msg.timestampMs)}
-                                                    >
-                                                        {formatRelativeTime(msg.timestampMs)}
-                                                    </span>
-                                                    <SourceBadge source={msg.source} />
-                                                </div>
-
-                                                <div className="vc-fs-msg-snippet">
-                                                    {segments.map((seg, sIdx) =>
-                                                        seg.hit
-                                                            ? <mark key={sIdx} className="vc-fs-hl">{seg.text}</mark>
-                                                            : <span key={sIdx}>{seg.text}</span>
-                                                    )}
-                                                </div>
-
-                                                {(msg.attachments.length > 0 || msg.pinned) && (
-                                                    <div className="vc-fs-msg-meta">
-                                                        {msg.pinned && (
-                                                            <span className="vc-fs-meta-pill">
-                                                                <PinIcon size={10} />
-                                                                <span>Pinned</span>
-                                                            </span>
-                                                        )}
-                                                        {msg.attachments.slice(0, 2).map((att, aIdx) => (
-                                                            <span key={aIdx} className="vc-fs-meta-pill">
-                                                                <PaperclipIcon size={10} />
-                                                                <span>{att.filename}</span>
-                                                            </span>
-                                                        ))}
-                                                        {msg.attachments.length > 2 && (
-                                                            <span className="vc-fs-meta-pill">
-                                                                +{msg.attachments.length - 2} more
-                                                            </span>
-                                                        )}
-                                                    </div>
+                                {messageGroups.map(group => (
+                                    <div key={group.key} className="vc-fs-channel-group">
+                                        {scope !== "current_channel" && (
+                                            <div className="vc-fs-channel-header">
+                                                <span className="vc-fs-channel-header-icon">
+                                                    {group.isDm ? <AtIcon size={14} /> : <HashIcon size={14} />}
+                                                </span>
+                                                <span className="vc-fs-channel-header-name">{group.channelName}</span>
+                                                {group.guildName && (
+                                                    <span className="vc-fs-channel-header-guild">{group.guildName}</span>
                                                 )}
+                                                <span className="vc-fs-channel-divider" />
                                             </div>
+                                        )}
 
-                                            <div className="vc-fs-msg-actions" onClick={ev => ev.stopPropagation()}>
-                                                <button
-                                                    type="button"
-                                                    className="vc-fs-icon-btn"
-                                                    title="Jump to message"
-                                                    aria-label="Jump to message"
-                                                    onClick={() => activateItem({ kind: "message", message: msg })}
-                                                >
-                                                    <JumpIcon size={13} />
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    className="vc-fs-icon-btn"
-                                                    title="Copy message link"
-                                                    aria-label="Copy message link"
-                                                    onClick={() => {
-                                                        void copyWithToast(
-                                                            getMessageLink(msg.channelId, msg.id, msg.guildId),
-                                                            "Copied message link!",
-                                                        );
-                                                    }}
-                                                >
-                                                    <CopyIcon size={13} />
-                                                </button>
-                                            </div>
+                                        <div className="vc-fs-channel-cards">
+                                            {group.messages.map(msg => {
+                                                const currentIdx = flatIdxCounter++;
+                                                const isSelected = currentIdx === selectedIndex;
+                                                const hasContent = Boolean(msg.content);
+                                                const displayBody = msg.content || msg.embedSummary || (
+                                                    msg.attachments.length > 0
+                                                        ? ""
+                                                        : "[Embed / Attachment]"
+                                                );
+                                                const segments = displayBody ? extractHighlightSegments(displayBody, parsed, 240) : [];
+
+                                                return (
+                                                    <div
+                                                        key={msg.id}
+                                                        ref={isSelected ? activeRowRef : undefined}
+                                                        className={`vc-fs-msg-card ${isSelected ? "is-selected" : ""}`}
+                                                        onMouseEnter={() => setSelectedIndex(currentIdx)}
+                                                        onClick={() => activateItem({ kind: "message", message: msg })}
+                                                    >
+                                                        <img
+                                                            className="vc-fs-msg-avatar"
+                                                            src={msg.authorAvatarUrl}
+                                                            alt=""
+                                                        />
+                                                        <div className="vc-fs-msg-content">
+                                                            <div className="vc-fs-msg-header">
+                                                                <span className="vc-fs-msg-author">{msg.authorDisplay}</span>
+                                                                <span
+                                                                    className="vc-fs-msg-time"
+                                                                    title={formatExactTime(msg.timestampMs)}
+                                                                >
+                                                                    {formatRelativeTime(msg.timestampMs)}
+                                                                </span>
+                                                                {msg.pinned && (
+                                                                    <span className="vc-fs-pinned-tag" title="Pinned message">
+                                                                        <PinIcon size={10} />
+                                                                        <span>Pinned</span>
+                                                                    </span>
+                                                                )}
+                                                                <SourceBadge source={msg.source} />
+                                                            </div>
+
+                                                            {segments.length > 0 && (
+                                                                <div className="vc-fs-msg-snippet">
+                                                                    {segments.map((seg, sIdx) =>
+                                                                        seg.hit
+                                                                            ? <mark key={sIdx} className="vc-fs-hl">{seg.text}</mark>
+                                                                            : <span key={sIdx}>{seg.text}</span>
+                                                                    )}
+                                                                </div>
+                                                            )}
+
+                                                            {hasContent && msg.embedSummary && (
+                                                                <div className="vc-fs-embed-preview">
+                                                                    {msg.embedSummary}
+                                                                </div>
+                                                            )}
+
+                                                            {msg.attachments.length > 0 && (
+                                                                <div className="vc-fs-msg-attachments">
+                                                                    {msg.attachments.slice(0, 2).map((att, aIdx) => (
+                                                                        <span key={aIdx} className="vc-fs-attachment-card">
+                                                                            <PaperclipIcon size={12} />
+                                                                            <span className="vc-fs-attachment-name">{att.filename}</span>
+                                                                        </span>
+                                                                    ))}
+                                                                    {msg.attachments.length > 2 && (
+                                                                        <span className="vc-fs-attachment-more">
+                                                                            +{msg.attachments.length - 2} more
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                            )}
+                                                        </div>
+
+                                                        <div className="vc-fs-msg-actions" onClick={ev => ev.stopPropagation()}>
+                                                            <button
+                                                                type="button"
+                                                                className="vc-fs-icon-btn"
+                                                                title="Copy message link"
+                                                                aria-label="Copy message link"
+                                                                onClick={() => {
+                                                                    void copyWithToast(
+                                                                        getMessageLink(msg.channelId, msg.id, msg.guildId),
+                                                                        "Copied message link!",
+                                                                    );
+                                                                }}
+                                                            >
+                                                                <CopyIcon size={13} />
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                className="vc-fs-jump-btn"
+                                                                title="Jump to message"
+                                                                onClick={() => activateItem({ kind: "message", message: msg })}
+                                                            >
+                                                                Jump
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })}
                                         </div>
-                                    );
-                                })}
+                                    </div>
+                                ))}
                             </div>
                         )}
 
-                        {/* Loading / Empty / Pagination Footer inside body */}
+                        {/* Loading / Empty / Pagination States */}
                         {remoteState.loading && visibleMessages.length === 0 && (
                             <div className="vc-fs-loading-row">
                                 <span className="vc-fs-spinner" />
                                 <span>
                                     {scope === "everything" && remoteState.totalGuildsAvailable > 0 && remoteState.searchedGuildsCount > 0
                                         ? `Searching servers (${remoteState.searchedGuildsCount}/${remoteState.totalGuildsAvailable})...`
-                                        : "Searching Discord history..."}
+                                        : "Searching..."}
                                 </span>
                                 {scope === "everything" && remoteState.totalGuildsAvailable > 0 && (
                                     <button
@@ -702,9 +817,9 @@ export function SearchResultsPanel({
 
                         {!remoteState.loading && flattenedItems.length === 0 && (
                             <div className="vc-fs-no-results">
-                                <div className="vc-fs-no-results-title">No matches found</div>
+                                <div className="vc-fs-no-results-title">No results found</div>
                                 <div className="vc-fs-no-results-sub">
-                                    Try broader keywords, switch scope with <kbd>Tab</kbd>, or search with <kbd>Enter</kbd>.
+                                    We searched far and wide. Try different keywords, switch scope with <kbd>Tab</kbd>, or press <kbd>Enter</kbd>.
                                 </div>
                             </div>
                         )}
@@ -716,7 +831,7 @@ export function SearchResultsPanel({
                                     className="vc-fs-loadmore-btn"
                                     onClick={loadMoreRemote}
                                 >
-                                    Load more results
+                                    Load More Results
                                 </button>
                             </div>
                         )}
@@ -749,7 +864,7 @@ export function SearchResultsPanel({
                                         className="vc-fs-loadmore-btn vc-fs-loadmore-btn-primary"
                                         onClick={() => void searchAllRemainingServers()}
                                     >
-                                        Search Everything ({remainingServers} more {remainingServers === 1 ? "server" : "servers"})
+                                        Search All Remaining ({remainingServers} {remainingServers === 1 ? "server" : "servers"})
                                     </button>
                                     {remainingServers > 4 && (
                                         <button
@@ -757,7 +872,7 @@ export function SearchResultsPanel({
                                             className="vc-fs-loadmore-btn"
                                             onClick={() => void searchMoreServers()}
                                         >
-                                            Next 4 servers
+                                            Next 4
                                         </button>
                                     )}
                                 </div>
@@ -766,26 +881,29 @@ export function SearchResultsPanel({
                 )}
             </div>
 
-            {/* Footer Telemetry & Shortcuts */}
+            {/* Footer */}
             <div className="vc-fs-footer">
                 <div className="vc-fs-telemetry">
                     {hasCriteria ? (
                         <>
-                            <span>Local {localElapsedMs.toFixed(1)}ms</span>
+                            <span>{localElapsedMs.toFixed(1)}ms</span>
                             {remoteState.latencyMs !== null && (
-                                <span>· API {Math.round(remoteState.latencyMs)}ms</span>
+                                <span>· {Math.round(remoteState.latencyMs)}ms API</span>
                             )}
-                            {remoteState.loading && <span>· Syncing...</span>}
+                            {remoteState.loading && <span>· Syncing</span>}
                         </>
                     ) : (
-                        <span>FastSearch ready</span>
+                        <span>FastSearch</span>
                     )}
                 </div>
 
                 <div className="vc-fs-footer-right">
                     {showKeyboardHints && (
                         <span className="vc-fs-kbd-hints">
-                            <kbd>↑↓</kbd> Navigate · <kbd>Enter</kbd> Open · <kbd>Tab</kbd> Scope · <kbd>Esc</kbd> Close
+                            <kbd>↑</kbd><kbd>↓</kbd> Move
+                            <kbd>Enter</kbd> Jump
+                            <kbd>Tab</kbd> Scope
+                            <kbd>Esc</kbd> Close
                         </span>
                     )}
                     {onSwitchToSpotlight && (
@@ -803,7 +921,7 @@ export function SearchResultsPanel({
                             className="vc-fs-link-btn"
                             onClick={onUseNativeSearch}
                         >
-                            Native Search
+                            Native
                         </button>
                     )}
                 </div>
