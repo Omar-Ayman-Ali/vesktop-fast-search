@@ -84,7 +84,7 @@ export default definePlugin({
     name: "FastSearch",
     description: "Fast, keyword-optimized search bar replacing Vesktop's header & DM search with instant local indexing, fuzzy chat/user lookup, and cross-DM/server API search.",
     tags: ["Chat", "Utility", "Shortcuts"],
-    authors: [{ name: "FastSearch", id: 0n }],
+    authors: [{ name: "Omar Ayman Ali", id: 0n }],
     settings,
     settingsAboutComponent: FastSearchAbout,
 

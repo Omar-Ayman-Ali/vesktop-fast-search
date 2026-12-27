@@ -1,16 +1,57 @@
-# FastSearch (Vesktop / Vencord Userplugin)
+# FastSearch
 
-A fast, keyword-optimized search bar and Spotlight palette for **Vesktop** / **Vencord** that replaces Discord's default channel header search bar and upgrades the DM sidebar *"Find or start a conversation"* button.
+**Discord search that answers as you type, across your chats, DMs and servers.**
+
+A [Vencord](https://github.com/Vendicated/Vencord) / [Vesktop](https://github.com/Vencord/Vesktop) userplugin that replaces the channel search bar and the *Find or start a conversation* button.
+
+```text
+from:alice has:image after:7d
+"release notes" -draft in:#general
+deploy OR release ext:pdf
+```
+
+> [!NOTE]
+> FastSearch saves message text on your device to make search fast. See [Your data](#your-data) to limit it, turn it off or clear it. It also sends search requests from your account as you type. Client mods are against Discord's Terms of Service, so use it at your own risk.
+
+[Install](#install) · [Features](#features) · [Search syntax](#search-syntax) · [Settings](#settings)
 
 ## Features
 
-- **3-Tier Hybrid Search Engine**
-  1. **0ms Local Persistent Inverted Index (`IndexedDB` + Memory)**: Seeds from `MessageCache`, passively indexes incoming, edited, loaded, and searched messages via Flux, supports prefix token matching (`disc` → `discord`) and Unicode/diacritic folding, and lets you index up to 1,000 recent messages in the active chat with one click.
-  2. **Instant Fuzzy Chat, Person & Server Lookup**: Ranks accessible channels, threads, DMs, Group DMs, users/friends, and servers alongside message matches, plus live inline autocomplete for filter operators.
-  3. **Cached, Cancellable Discord API Search**: Debounced queries with `AbortController`, 120s `TTLMap` result caching, HTTP `202` indexing backoff, HTTP `429` pacing, single-request cross-DM search (`POST /users/@me/messages/search/tabs` with active-DM fallback), and one-click **Search Everything** streaming across all remaining servers (with a **Stop** button).
-- **Rich Results & Controls**: Centered keyword `<mark>` highlights, quick-filter chips, scope tabs (`This Chat`, `Server`, `All DMs`, `Everything`), sort modes (`Newest`, `Relevant`, `Oldest`), recent search history, jump/copy actions, and a **Native Search** fallback toggle in the footer.
+- **Instant local results:** messages you've already seen show up first, while Discord's own search fills in the rest.
+- **One box for everything:** find messages, channels, DMs, people and servers together.
+- **Search wider:** switch between this chat, the server, all DMs or everything.
+- **Precise filters:** combine phrases, exclusions, dates, file types and regex, with autocomplete.
+- **Index a chat:** click **Index Chat** to make its latest 1,000 messages searchable locally.
+- **Easy way back:** click **Native** in the header search panel to use Discord's own search.
 
-## Keyboard Shortcuts
+## Install
+
+Userplugins need a Vencord build from source. You need Git, Node.js 22 or newer, and [pnpm](https://pnpm.io/installation).
+
+1. Get Vencord and this plugin:
+
+   ```bash
+   git clone https://github.com/Vendicated/Vencord.git
+   cd Vencord
+   git clone https://github.com/Omar-Ayman-Ali/vesktop-fast-search.git src/userplugins/fastSearch
+   ```
+
+2. Build Vencord:
+
+   ```bash
+   pnpm install
+   pnpm build
+   ```
+
+3. Load your build:
+   - **Vesktop:** go to **Settings → Vesktop Settings → Developer Options → Vencord Location** and select the `Vencord/dist` folder.
+   - **Discord desktop:** run `pnpm inject` and pick your Discord installation.
+
+4. Restart the app and enable **FastSearch** in **Settings → Vencord → Plugins**.
+
+To update, run `git pull` in `src/userplugins/fastSearch` and rebuild.
+
+## Keyboard shortcuts
 
 | Shortcut | Action |
 | --- | --- |
@@ -24,7 +65,7 @@ A fast, keyword-optimized search bar and Spotlight palette for **Vesktop** / **V
 
 You can also run `/fastsearch [query] [scope]` in any chat.
 
-## Search Query Syntax
+## Search syntax
 
 | Operator | Example | Description |
 | --- | --- | --- |
@@ -41,18 +82,38 @@ You can also run `/fastsearch [query] [scope]` in any chat.
 | `filename:` / `ext:` | `ext:png`, `filename:report` | Match attachment names or extensions |
 | `type:` | `type:channels`, `type:people` | Focus `messages`, `channels`, `people`, or `servers` |
 
-## Installation
+## Settings
 
-1. Clone this repository into your local Vencord checkout under `src/userplugins/fastSearch`:
-   ```bash
-   git clone https://github.com/Omar-Ayman-Ali/vesktop-fast-search.git src/userplugins/fastSearch
-   ```
-2. Build Vencord:
-   ```bash
-   pnpm build --dev
-   ```
-3. Point Vesktop to your local build (`~/.config/vesktop/state.json` → `"vencordDir": "/path/to/Vencord/dist"`), enable **FastSearch** in **Settings → Plugins**, and restart Vesktop.
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `replaceHeaderSearchBar` | On | Replaces the channel search bar |
+| `replaceDmSidebarSearch` | On | Opens FastSearch from the DM sidebar button |
+| `interceptCtrlF` | On | Uses `Ctrl+F` and `Ctrl+Shift+F` |
+| `interceptCtrlK` | Off | Replaces Discord's `Ctrl+K` Quick Switcher |
+| `defaultScope` | This Chat | Where a search starts from a channel |
+| `enableLocalIndex` | On | Saves messages locally for instant results |
+| `maxIndexedMessages` | 50000 | How many messages to keep (5,000 to 250,000) |
+| `autoSearchApi` | On | Also searches through Discord when you stop typing |
+| `debounceMs` | 150 | Wait before searching through Discord, in milliseconds |
+| `includeNsfw` | On | Includes age-restricted channels |
+| `showKeyboardHints` | On | Shows shortcut hints in the footer |
+
+## Your data
+
+- FastSearch stores the text of messages your client receives, loads or finds in a local database, up to 50,000 by default. The database is not encrypted by the plugin.
+- When your client sees a message get deleted, FastSearch removes it from the database too.
+- To stop saving messages, turn off `enableLocalIndex`. This doesn't erase what's already saved.
+- To erase it, open the plugin's settings and click **Clear Local Index**. **Clear Recent Searches** is next to it.
+
+## Related plugins
+
+- [DMArchive](https://github.com/Omar-Ayman-Ali/vesktop-dm-archive): find and browse closed DMs
+- [MessageManager](https://github.com/Omar-Ayman-Ali/vencord-message-manager): bulk-delete, edit and export messages
+
+## Feedback
+
+Found a bug or missing something? [Open an issue](https://github.com/Omar-Ayman-Ali/vesktop-fast-search/issues).
 
 ## License
 
-GPL-3.0-or-later — see [LICENSE](LICENSE).
+GPL-3.0-or-later. See [LICENSE](LICENSE). Not affiliated with Discord or Vencord.
