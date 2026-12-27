@@ -255,6 +255,7 @@ export function HeaderSearchBarComponent({
                     ref={inputRef}
                     type="text"
                     className="vc-fs-input"
+                    dir="auto"
                     value={controller.query}
                     placeholder={placeholder}
                     aria-label="FastSearch"

@@ -183,11 +183,13 @@ function GlobalSearchSpotlightContent() {
                             ref={inputRef}
                             type="text"
                             className="vc-fs-spotlight-input"
+                            dir="auto"
+                            aria-label="Search messages, chats or people"
                             value={controller.query}
                             placeholder={
                                 controller.scope === "current_channel" && channelLabel
                                     ? `Search ${channelLabel.isDm ? `@${channelLabel.name}` : `#${channelLabel.name}`}...`
-                                    : "Where would you like to go? Search messages, chats, or people..."
+                                    : "Search messages, chats or people..."
                             }
                             spellCheck={false}
                             autoComplete="off"

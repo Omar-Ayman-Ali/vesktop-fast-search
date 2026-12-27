@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+import { Button } from "@components/Button";
 import { copyWithToast } from "@utils/discord";
 import { React, useEffect, useRef } from "@webpack/common";
 
@@ -438,7 +439,7 @@ export function SearchResultsPanel({
             {/* Inline Autocomplete Popover Section */}
             {autocompleteSuggestions.length > 0 && (
                 <div className="vc-fs-autocomplete" role="listbox" aria-label="Search suggestions">
-                    <div className="vc-fs-ac-header">Search Options</div>
+                    <div className="vc-fs-ac-header">Search options</div>
                     {autocompleteSuggestions.map((sug, idx) => (
                         <button
                             key={`${sug.label}-${idx}`}
@@ -449,7 +450,7 @@ export function SearchResultsPanel({
                             onClick={() => handleSelectSuggestion(sug)}
                         >
                             {sug.avatarUrl && <img className="vc-fs-ac-avatar" src={sug.avatarUrl} alt="" />}
-                            <span className="vc-fs-ac-label">{sug.label}</span>
+                            <span className="vc-fs-ac-label" dir="auto">{sug.label}</span>
                             {sug.description && <span className="vc-fs-ac-desc">{sug.description}</span>}
                         </button>
                     ))}
@@ -500,28 +501,24 @@ export function SearchResultsPanel({
 
             {/* Inline Status Notices (Discord inline notice style) */}
             {parsed.regexError && (
-                <div className="vc-fs-banner vc-fs-banner-warn">
+                <div className="vc-fs-banner vc-fs-banner-warn" role="alert">
                     Invalid regex: {parsed.regexError}
                 </div>
             )}
 
             {remoteState.indexing && (
-                <div className="vc-fs-banner vc-fs-banner-info">
+                <div className="vc-fs-banner vc-fs-banner-info" role="status">
                     <span className="vc-fs-spinner vc-fs-spinner-sm" />
                     <span>{remoteState.indexingMessage || "Discord is indexing older messages — retrying automatically..."}</span>
                 </div>
             )}
 
             {remoteState.error && (
-                <div className="vc-fs-banner vc-fs-banner-error">
+                <div className="vc-fs-banner vc-fs-banner-error" role="alert">
                     <span>{remoteState.error}</span>
-                    <button
-                        type="button"
-                        className="vc-fs-mini-btn"
-                        onClick={() => void runRemoteSearch()}
-                    >
+                    <Button variant="secondary" size="xs" onClick={() => void runRemoteSearch()}>
                         Retry
-                    </button>
+                    </Button>
                 </div>
             )}
 
@@ -541,7 +538,7 @@ export function SearchResultsPanel({
                                                 onClick={() => insertQueryExample(item)}
                                             >
                                                 <ClockIcon size={14} className="vc-fs-recent-icon" />
-                                                <span>{item}</span>
+                                                <span dir="auto">{item}</span>
                                             </button>
                                             <button
                                                 type="button"
@@ -559,7 +556,7 @@ export function SearchResultsPanel({
                         )}
 
                         <div className="vc-fs-section">
-                            <div className="vc-fs-section-title">Search Options</div>
+                            <div className="vc-fs-section-title">Search options</div>
                             <div className="vc-fs-examples-list">
                                 {SYNTAX_EXAMPLES.map(ex => (
                                     <button
@@ -587,23 +584,19 @@ export function SearchResultsPanel({
                                 isIndexingChannel ? (
                                     <div className="vc-fs-row-gap">
                                         <span className="vc-fs-muted">+{channelIndexProgress} indexed</span>
-                                        <button
-                                            type="button"
-                                            className="vc-fs-mini-btn"
-                                            onClick={cancelIndexCurrentChannel}
-                                        >
+                                        <Button variant="secondary" size="xs" onClick={cancelIndexCurrentChannel}>
                                             Stop
-                                        </button>
+                                        </Button>
                                     </div>
                                 ) : (
-                                    <button
-                                        type="button"
-                                        className="vc-fs-mini-btn"
+                                    <Button
+                                        variant="secondary"
+                                        size="xs"
                                         onClick={() => void startIndexCurrentChannel()}
                                         title="Pre-index recent 1,000 messages from this chat for instant search"
                                     >
-                                        Index Chat
-                                    </button>
+                                        Index this chat
+                                    </Button>
                                 )
                             )}
                         </div>
@@ -613,7 +606,7 @@ export function SearchResultsPanel({
                         {/* Entity Matches (Quick Switcher rows) */}
                         {visibleEntities.length > 0 && (
                             <div className="vc-fs-section">
-                                <div className="vc-fs-section-title">Chats, People &amp; Servers</div>
+                                <div className="vc-fs-section-title">Chats, people and servers</div>
                                 {visibleEntities.map(entity => {
                                     const currentIdx = flatIdxCounter++;
                                     const isSelected = currentIdx === selectedIndex;
@@ -627,8 +620,8 @@ export function SearchResultsPanel({
                                         >
                                             {renderEntityIcon(entity)}
                                             <div className="vc-fs-entity-main">
-                                                <span className="vc-fs-entity-title">{entity.title}</span>
-                                                <span className="vc-fs-entity-sub">{entity.subtitle}</span>
+                                                <span className="vc-fs-entity-title" dir="auto">{entity.title}</span>
+                                                <span className="vc-fs-entity-sub" dir="auto">{entity.subtitle}</span>
                                             </div>
                                             {entity.unread && <span className="vc-fs-unread-dot" title="Unread" />}
                                             {(entity.kind === "channel" || entity.kind === "dm" || entity.kind === "group_dm" || entity.kind === "user") && (
@@ -655,7 +648,7 @@ export function SearchResultsPanel({
                             <div className="vc-fs-section vc-fs-msg-section">
                                 <div className="vc-fs-results-count-bar">
                                     <span className="vc-fs-results-count">
-                                        {displayHitCount.toLocaleString()} {displayHitCount === 1 ? "Result" : "Results"}
+                                        {displayHitCount.toLocaleString()} {displayHitCount === 1 ? "result" : "results"}
                                     </span>
                                     {remoteState.totalResults !== null && scope !== "everything" && (
                                         <span className="vc-fs-muted">
@@ -677,9 +670,9 @@ export function SearchResultsPanel({
                                                 <span className="vc-fs-channel-header-icon">
                                                     {group.isDm ? <AtIcon size={14} /> : <HashIcon size={14} />}
                                                 </span>
-                                                <span className="vc-fs-channel-header-name">{group.channelName}</span>
+                                                <span className="vc-fs-channel-header-name" dir="auto">{group.channelName}</span>
                                                 {group.guildName && (
-                                                    <span className="vc-fs-channel-header-guild">{group.guildName}</span>
+                                                    <span className="vc-fs-channel-header-guild" dir="auto">{group.guildName}</span>
                                                 )}
                                                 <span className="vc-fs-channel-divider" />
                                             </div>
@@ -712,7 +705,7 @@ export function SearchResultsPanel({
                                                         />
                                                         <div className="vc-fs-msg-content">
                                                             <div className="vc-fs-msg-header">
-                                                                <span className="vc-fs-msg-author">{msg.authorDisplay}</span>
+                                                                <span className="vc-fs-msg-author" dir="auto">{msg.authorDisplay}</span>
                                                                 <span
                                                                     className="vc-fs-msg-time"
                                                                     title={formatExactTime(msg.timestampMs)}
@@ -729,7 +722,7 @@ export function SearchResultsPanel({
                                                             </div>
 
                                                             {segments.length > 0 && (
-                                                                <div className="vc-fs-msg-snippet">
+                                                                <div className="vc-fs-msg-snippet" dir="auto">
                                                                     {segments.map((seg, sIdx) =>
                                                                         seg.hit
                                                                             ? <mark key={sIdx} className="vc-fs-hl">{seg.text}</mark>
@@ -739,7 +732,7 @@ export function SearchResultsPanel({
                                                             )}
 
                                                             {hasContent && msg.embedSummary && (
-                                                                <div className="vc-fs-embed-preview">
+                                                                <div className="vc-fs-embed-preview" dir="auto">
                                                                     {msg.embedSummary}
                                                                 </div>
                                                             )}
@@ -774,7 +767,7 @@ export function SearchResultsPanel({
                                                                     );
                                                                 }}
                                                             >
-                                                                <CopyIcon size={13} />
+                                                                <CopyIcon size={16} />
                                                             </button>
                                                             <button
                                                                 type="button"
@@ -796,7 +789,7 @@ export function SearchResultsPanel({
 
                         {/* Loading / Empty / Pagination States */}
                         {remoteState.loading && visibleMessages.length === 0 && (
-                            <div className="vc-fs-loading-row">
+                            <div className="vc-fs-loading-row" role="status">
                                 <span className="vc-fs-spinner" />
                                 <span>
                                     {scope === "everything" && remoteState.totalGuildsAvailable > 0 && remoteState.searchedGuildsCount > 0
@@ -804,35 +797,27 @@ export function SearchResultsPanel({
                                         : "Searching..."}
                                 </span>
                                 {scope === "everything" && remoteState.totalGuildsAvailable > 0 && (
-                                    <button
-                                        type="button"
-                                        className="vc-fs-mini-btn"
-                                        onClick={cancelRemoteSearch}
-                                    >
+                                    <Button variant="secondary" size="xs" onClick={cancelRemoteSearch}>
                                         Stop
-                                    </button>
+                                    </Button>
                                 )}
                             </div>
                         )}
 
-                        {!remoteState.loading && flattenedItems.length === 0 && (
-                            <div className="vc-fs-no-results">
+                        {!remoteState.loading && flattenedItems.length === 0 && autocompleteSuggestions.length === 0 && (
+                            <div className="vc-fs-no-results" role="status">
                                 <div className="vc-fs-no-results-title">No results found</div>
                                 <div className="vc-fs-no-results-sub">
-                                    We searched far and wide. Try different keywords, switch scope with <kbd>Tab</kbd>, or press <kbd>Enter</kbd>.
+                                    Try other words, or press <kbd>Tab</kbd> to search somewhere else.
                                 </div>
                             </div>
                         )}
 
                         {remoteState.hasMore && !remoteState.loading && (
                             <div className="vc-fs-loadmore-wrap">
-                                <button
-                                    type="button"
-                                    className="vc-fs-loadmore-btn"
-                                    onClick={loadMoreRemote}
-                                >
-                                    Load More Results
-                                </button>
+                                <Button variant="secondary" size="small" onClick={loadMoreRemote}>
+                                    Load more results
+                                </Button>
                             </div>
                         )}
 
@@ -845,13 +830,9 @@ export function SearchResultsPanel({
                                     <span className="vc-fs-muted">
                                         Searching servers ({remoteState.searchedGuildsCount}/{remoteState.totalGuildsAvailable})...
                                     </span>
-                                    <button
-                                        type="button"
-                                        className="vc-fs-mini-btn"
-                                        onClick={cancelRemoteSearch}
-                                    >
+                                    <Button variant="secondary" size="xs" onClick={cancelRemoteSearch}>
                                         Stop
-                                    </button>
+                                    </Button>
                                 </div>
                             )}
 
@@ -859,21 +840,13 @@ export function SearchResultsPanel({
                             remainingServers > 0 &&
                             !remoteState.loading && (
                                 <div className="vc-fs-loadmore-wrap">
-                                    <button
-                                        type="button"
-                                        className="vc-fs-loadmore-btn vc-fs-loadmore-btn-primary"
-                                        onClick={() => void searchAllRemainingServers()}
-                                    >
-                                        Search All Remaining ({remainingServers} {remainingServers === 1 ? "server" : "servers"})
-                                    </button>
+                                    <Button variant="primary" size="small" onClick={() => void searchAllRemainingServers()}>
+                                        Search all remaining ({remainingServers} {remainingServers === 1 ? "server" : "servers"})
+                                    </Button>
                                     {remainingServers > 4 && (
-                                        <button
-                                            type="button"
-                                            className="vc-fs-loadmore-btn"
-                                            onClick={() => void searchMoreServers()}
-                                        >
-                                            Next 4
-                                        </button>
+                                        <Button variant="secondary" size="small" onClick={() => void searchMoreServers()}>
+                                            Search next 4
+                                        </Button>
                                     )}
                                 </div>
                             )}
@@ -921,7 +894,7 @@ export function SearchResultsPanel({
                             className="vc-fs-link-btn"
                             onClick={onUseNativeSearch}
                         >
-                            Native
+                            Discord search
                         </button>
                     )}
                 </div>

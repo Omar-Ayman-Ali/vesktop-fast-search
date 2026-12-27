@@ -390,6 +390,15 @@
     max-height: calc(78vh - 72px);
 }
 
+.vc-fs-panel {
+    container-type: inline-size;
+}
+
+/* Only the results scroll; squeezing the control rows made their wrapped lines overlap */
+.vc-fs-panel > :not(.vc-fs-body) {
+    flex-shrink: 0;
+}
+
 /* Scope Bar */
 
 .vc-fs-scope-bar {
@@ -497,8 +506,8 @@
 }
 
 .vc-fs-chip.is-active {
-    background: var(--vc-fs-bg-selected);
-    border-color: var(--vc-fs-brand);
+    background: var(--vc-fs-bg-strong);
+    border-color: var(--border-strong, var(--interactive-normal));
 }
 
 .vc-fs-chip.is-active .vc-fs-chip-val,
@@ -524,9 +533,7 @@
 .vc-fs-ac-header {
     padding: 2px 8px 4px;
     font-size: 12px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.02em;
+    font-weight: 600;
     color: var(--vc-fs-text-muted);
 }
 
@@ -700,6 +707,7 @@
     background: var(--vc-fs-err-bg);
     border-bottom-color: var(--vc-fs-err-border);
     color: var(--vc-fs-err-text);
+    overflow-wrap: anywhere;
 }
 
 /* Scrollable Results Body (Discord-style thin scrollbar scoped strictly) */
@@ -740,9 +748,7 @@
 
 .vc-fs-section-title {
     font-size: 12px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.02em;
+    font-weight: 600;
     line-height: 16px;
     color: var(--vc-fs-text-muted);
     padding: 0 6px 4px;
@@ -1358,38 +1364,6 @@ mark.vc-fs-hl {
     padding: 4px 0 2px;
 }
 
-.vc-fs-loadmore-btn {
-    border: 1px solid var(--vc-fs-border);
-    border-radius: var(--vc-fs-r-xs);
-    padding: 6px 14px;
-    background: var(--vc-fs-btn-bg);
-    color: var(--vc-fs-btn-text);
-    font-size: 13px;
-    font-weight: 500;
-    font-family: var(--vc-fs-font);
-    cursor: pointer;
-    transition: background-color 100ms ease;
-}
-
-.vc-fs-loadmore-btn:hover {
-    background: var(--vc-fs-btn-bg-hover);
-}
-
-.vc-fs-loadmore-btn-primary {
-    background: var(--vc-fs-brand);
-    border-color: var(--vc-fs-brand);
-    color: var(--vc-fs-brand-text);
-}
-
-.vc-fs-loadmore-btn-primary:hover {
-    background: var(--vc-fs-brand-hover);
-    border-color: var(--vc-fs-brand-hover);
-}
-
-.vc-fs-loadmore-btn:focus-visible {
-    outline: 2px solid var(--vc-fs-focus);
-}
-
 /* Discord Keycap Styling */
 
 .vc-fs-no-results-sub kbd,
@@ -1506,4 +1480,69 @@ mark.vc-fs-hl {
     to {
         transform: rotate(360deg);
     }
+}
+
+/* dir="auto" picks the reading direction; keep the column edge where it is */
+.vc-fs-entity-title,
+.vc-fs-entity-sub,
+.vc-fs-recent-btn span,
+.vc-fs-ac-label {
+    text-align: left;
+}
+
+.vc-fs-ac-item:focus-visible,
+.vc-fs-recent-btn:focus-visible,
+.vc-fs-recent-del:focus-visible,
+.vc-fs-row-action:focus-visible {
+    outline: 2px solid var(--vc-fs-focus);
+    outline-offset: -2px;
+}
+
+@container (max-width: 420px) {
+    .vc-fs-kbd-hints {
+        display: none;
+    }
+}
+
+.vc-fs-input,
+.vc-fs-spotlight-input,
+.vc-fs-scope-token,
+.vc-fs-chip,
+.vc-fs-sort-tab,
+.vc-fs-row-action,
+.vc-fs-link-btn {
+    min-height: 24px;
+}
+
+.vc-fs-expand-btn,
+.vc-fs-clear-btn {
+    min-width: 24px;
+    min-height: 24px;
+}
+
+.vc-fs-body {
+    overscroll-behavior: contain;
+}
+
+/* Arrow keys move this highlight, so it lands without a fade */
+.vc-fs-entity-row.is-selected,
+.vc-fs-entity-row.is-selected .vc-fs-row-action,
+.vc-fs-msg-card.is-selected,
+.vc-fs-msg-card.is-selected .vc-fs-msg-actions {
+    transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .vc-fs-header-wrap {
+        transition: none;
+    }
+
+    .vc-fs-spinner {
+        animation-duration: 2s;
+    }
+}
+
+/* Nothing to list yet, for example while suggestions are open */
+.vc-fs-body:empty {
+    display: none;
 }
